@@ -21,9 +21,19 @@ component:
 
 With `--gates` everything is mapped down to 1-bit AND/OR/XOR/NOT/MUX gates and D flip-flops.
 
-Components are placed in columns by logic depth (inputs left, outputs right). Every pin
-connects to a **tunnel** named after its signal, so there's no wire routing. Where a bus
-gets sliced or concatenated, the splitters are collected below the circuit.
+The schematic is laid out like a hand-drawn one (`layout.py`):
+
+- components flow left to right in columns by logic depth, ordered to reduce crossings;
+- connections are **real wires**, routed through channels between the columns;
+- tunnels are used only for `clk`/reset and for register outputs that loop back to earlier
+  logic, and they carry the Verilog names (`r1`, `count`, ...);
+- registers are labelled with their Verilog names;
+- buses are split and joined with splitters right where it happens.
+
+`python3 scripts/render.py x.circ` draws a quick PNG preview without opening Logisim.
+
+Readability follows the Verilog: a small module gives a clean schematic, but one flat module
+with hundreds of operators (like the HW3 ALU) is still a big sheet.
 
 ## Layout
 
@@ -43,7 +53,6 @@ Needs `yosys` and Python 3.
 python3 v2l.py examples/adder4.v                 # -> adder4.circ
 python3 v2l.py cpu.v alu.v -t cpu -o cpu.circ    # several files, explicit top
 python3 v2l.py --gates examples/counter.v        # 1-bit gates only
-python3 v2l.py --stub 20 examples/ops.v          # short wires between pins and tunnels
 ```
 
 ## Testing
@@ -94,8 +103,9 @@ positions by asking Logisim, as described below.
   the same way. Make such flags one-cycle pulses.
 - Logisim warns "gated clock" for each register clocked from an input pin. That is
   harmless and happens for hand-drawn circuits too.
-- Wires make big circuits slow to load (8k gates: 103 s with stub wires, 38 s without),
-  so tunnels sit directly on the pins by default.
+- Logisim loads wires slowly, so the biggest designs (the CPUs) take a few minutes to export.
+- Logisim's export needs unique component labels; v2l adds `_reg` when a register has the
+  same name as a port.
 
 ## Limitations
 
