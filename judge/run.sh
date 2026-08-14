@@ -13,6 +13,10 @@ work="$ROOT/out/judge/$name"
 rm -rf "$work"
 mkdir -p "$work"
 
+# Reference run on the Verilog itself, so design bugs aren't blamed on v2l.
+iverilog -g2009 -o "$work/ref" "$tb" "$design"
+echo "== reference (Verilog):  $(timeout "${SIM_TIMEOUT:-600}" vvp -n "$work/ref" | grep -E 'ACCEPTED|FAILED|^ *[0-9]+ */ *[0-9]+ *$' | tr '\n' ' ')"
+
 python3 "$ROOT/v2l.py" "$design" -t main -o "$work/$name.circ"
 python3 "$JUDGE_DIR/scripts/fixboardmap.py" "$work/$name.circ" > /dev/null
 
@@ -39,4 +43,6 @@ fi
 rm -rf "$gen/toplevel"
 python3 "$JUDGE_DIR/scripts/fixgenlabels.py" "$gen"/*/*.v
 iverilog -g2009 -o "$work/sim" "$tb" "$gen"/*/*.v
-timeout "${SIM_TIMEOUT:-600}" vvp -n "$work/sim" | tee "$work/result.txt" | tail -"${TAIL:-15}"
+timeout "${SIM_TIMEOUT:-600}" vvp -n "$work/sim" > "$work/result.txt" || true
+grep -vE 'ACCEPTED|FAILED|^ *[0-9]+ */ *[0-9]+ *$|\$finish' "$work/result.txt" | head -"${SHOW:-5}"
+echo "== converted (Logisim):  $(grep -E 'ACCEPTED|FAILED|^ *[0-9]+ */ *[0-9]+ *$' "$work/result.txt" | tr '\n' ' ')"
