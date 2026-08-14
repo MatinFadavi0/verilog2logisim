@@ -25,7 +25,7 @@ MAX_W = 64    # widest bus Logisim supports
 COL_W = 240   # horizontal distance between logic levels
 ROW_GAP = 30  # vertical gap between components in one column
 
-# Pin offsets relative to loc, verified with tools/probe.py against Logisim's
+# Pin offsets relative to loc, verified with scripts/probe.py against Logisim's
 # own HDL export. All components face east.
 GATE_PINS = {"A": (-50, -20), "B": (-50, 20)}  # AND/OR, size 50
 XOR_PINS = {"A": (-60, -20), "B": (-60, 20)}   # XOR, size 50

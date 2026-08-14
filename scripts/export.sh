@@ -1,7 +1,7 @@
 #!/bin/bash
 # Export a .circ to Verilog with Logisim-evolution's HDL generator (as the
 # course judge does) and print the directory of generated .v files.
-# usage: judge/export.sh design.circ workdir
+# usage: scripts/export.sh design.circ workdir
 # JUDGE_DIR points at the judge repo (needs logisim.jar and scripts/).
 set -e
 JUDGE_DIR="${JUDGE_DIR:-$HOME/judge}"

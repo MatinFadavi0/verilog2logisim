@@ -1,4 +1,4 @@
-tools/*.jar
-out/
+build/
 __pycache__/
 abc.history
+*.circ.tmp

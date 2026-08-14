@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a generated .circ against the Verilog source with Icarus Verilog.
 
-The .circ is exported to Verilog by Logisim-evolution itself (judge/export.sh)
+The .circ is exported to Verilog by Logisim-evolution itself (scripts/export.sh)
 and both are simulated with iverilog on the same stimulus, so this checks the
 converter and the pin geometry it assumes end to end.
 
@@ -11,6 +11,7 @@ import argparse
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,8 +90,11 @@ def main():
     clock = args.clock if args.clock in ins else None
     expected = iverilog_run([args.verilog], top, ports, vectors, clock)
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-    work = os.path.join(root, "out", "export", os.path.basename(args.circ))
-    gen = subprocess.run([os.path.join(root, "judge", "export.sh"), args.circ, work],
+    work = os.path.join(root, "build", "export", os.path.basename(args.circ))
+    os.makedirs(work, exist_ok=True)
+    circ = os.path.join(work, "main.circ")  # export.sh writes a .tmp next to it
+    shutil.copy(args.circ, circ)
+    gen = subprocess.run([os.path.join(root, "scripts", "export.sh"), circ, work],
                          capture_output=True, text=True)
     if gen.returncode != 0:
         print(gen.stderr, end="")

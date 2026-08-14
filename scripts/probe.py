@@ -3,11 +3,11 @@
 
 Places one component plus an input pin wired (via tunnel) to every candidate
 grid point around it, exports the circuit with Logisim's HDL generator
-(judge/export.sh), and reports which component port each point reached.
+(scripts/export.sh), and reports which component port each point reached.
 
-usage: probe.py LIB NAME [attr=val ...] [--box X0,Y0,X1,Y1] [--width W]
-       probe.py LIB NAME [attr=val ...] --points "X,Y,W X,Y,W ..."
-e.g.   probe.py 4 "D Flip-Flop" appearance=logisim_evolution --box -20,-20,60,80
+usage: scripts/probe.py LIB NAME [attr=val ...] [--box X0,Y0,X1,Y1] [--width W]
+       scripts/probe.py LIB NAME [attr=val ...] --points "X,Y,W X,Y,W ..."
+e.g.   scripts/probe.py 4 "D Flip-Flop" appearance=logisim_evolution --box -20,-20,60,80
 
 A probe whose width differs from the pin it lands on makes the export fail,
 so for multi-bit components list candidate points with their widths.
@@ -64,7 +64,7 @@ def main():
         circ = os.path.join(tmp, "probe.circ")
         with open(circ, "w") as f:
             f.write(w.render("main"))
-        res = subprocess.run([os.path.join(ROOT, "judge", "export.sh"), circ, tmp],
+        res = subprocess.run([os.path.join(ROOT, "scripts", "export.sh"), circ, tmp],
                              capture_output=True, text=True)
         if res.returncode:
             print(res.stderr)
