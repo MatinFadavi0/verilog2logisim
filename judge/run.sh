@@ -2,7 +2,8 @@
 # Grade a Verilog design with the course judge, going through Logisim:
 #   design.v --v2l--> .circ --Logisim HDL export--> Verilog --iverilog + tb--> score
 # usage: judge/run.sh design.v|design.circ testbench.v
-# JUDGE_DIR points at the judge repo (see judge/export.sh).
+# JUDGE_DIR points at the judge repo (see judge/export.sh); V2L_FLAGS are
+# passed to v2l.py (e.g. V2L_FLAGS=--gates).
 set -e
 JUDGE_DIR="${JUDGE_DIR:-$HOME/judge}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,7 +21,7 @@ else
   iverilog -g2009 -o "$work/ref" "$tb" "$design"
   echo "== reference (Verilog):  $(timeout "${SIM_TIMEOUT:-600}" vvp -n "$work/ref" | grep -E 'ACCEPTED|FAILED|^ *[0-9]+ */ *[0-9]+ *$' | tr '\n' ' ')"
 
-  python3 "$ROOT/v2l.py" "$design" -t main -o "$work/$name.circ"
+  python3 "$ROOT/v2l.py" $V2L_FLAGS "$design" -t main -o "$work/$name.circ"
 fi
 gen="$("$ROOT/judge/export.sh" "$work/$name.circ" "$work")"
 iverilog -g2009 -o "$work/sim" "$tb" "$gen"/*/*.v
