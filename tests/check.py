@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check a generated .circ against the Verilog source with Icarus Verilog.
 
-The .circ is parsed back into a netlist using the same pin geometry the
-converter assumes (wires, tunnels, splitters), simulated in Python, and
-compared to iverilog on random stimulus. This catches converter bugs; it
-cannot catch a wrong guess about where Logisim itself puts a pin.
+By default the .circ is parsed back into a netlist using the same pin
+geometry the converter assumes (wires, tunnels, splitters) and simulated in
+Python. That catches converter bugs but not a wrong guess about where Logisim
+puts a pin. With --logisim the .circ is instead exported to Verilog by
+Logisim-evolution itself (judge/export.sh) and simulated with iverilog, which
+checks everything end to end.
 
-usage: check.py design.v design.circ [--top T] [--cycles N]
+usage: check.py design.v design.circ [--top T] [--cycles N] [--logisim]
 """
 import argparse
 import os
@@ -137,7 +139,7 @@ class CircSim:
         return {k: sum(val[b] << i for i, b in enumerate(bits)) for k, bits in self.outputs.items()}
 
 
-def iverilog_run(src, top, ports, vectors):
+def iverilog_run(srcs, top, ports, vectors):
     """Run vectors through the Verilog design; returns list of output dicts."""
     ins = [(n, p) for n, p in ports if p["direction"] == "input"]
     outs = [(n, p) for n, p in ports if p["direction"] == "output"]
@@ -153,7 +155,7 @@ def iverilog_run(src, top, ports, vectors):
     with tempfile.TemporaryDirectory() as tmp:
         tbf, exe = os.path.join(tmp, "tb.v"), os.path.join(tmp, "sim")
         open(tbf, "w").write(tb)
-        subprocess.run(["iverilog", "-g2012", "-o", exe, tbf, src], check=True)
+        subprocess.run(["iverilog", "-g2012", "-o", exe, tbf, *srcs], check=True)
         res = subprocess.run(["vvp", "-n", exe], capture_output=True, text=True, check=True)
     rows = []
     for line in res.stdout.splitlines():
@@ -170,6 +172,8 @@ def main():
     ap.add_argument("--top")
     ap.add_argument("--cycles", type=int, default=200)
     ap.add_argument("--clock", default="clk", help="clock input name for sequential designs")
+    ap.add_argument("--logisim", action="store_true",
+                    help="simulate Logisim's own Verilog export instead of the Python model")
     args = ap.parse_args()
 
     netlist = v2l.run_yosys([args.verilog], args.top)
@@ -177,7 +181,6 @@ def main():
     ports = list(module["ports"].items())
     ins = {n: len(p["bits"]) for n, p in ports if p["direction"] == "input"}
     rng = random.Random(1)
-    sim = CircSim(args.circ)
 
     vectors = []
     if args.clock in ins:
@@ -200,10 +203,24 @@ def main():
                 sh += w
             vectors.append(vec)
 
-    expected = iverilog_run(args.verilog, top, ports, vectors)
+    expected = iverilog_run([args.verilog], top, ports, vectors)
+    if args.logisim:
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        work = os.path.join(root, "out", "export", os.path.basename(args.circ))
+        gen = subprocess.run([os.path.join(root, "judge", "export.sh"), args.circ, work],
+                             capture_output=True, text=True)
+        if gen.returncode != 0:
+            print(gen.stderr, end="")
+            return 1
+        gen_dir = gen.stdout.strip()
+        srcs = [os.path.join(d, f) for d, _, fs in os.walk(gen_dir) for f in fs if f.endswith(".v")]
+        results = iter(iverilog_run(srcs, "main", ports, vectors))
+        step = lambda vec: next(results)  # noqa: E731
+    else:
+        step = CircSim(args.circ).step
     bad = 0
     for i, (vec, exp) in enumerate(zip(vectors, expected)):
-        got = sim.step(vec)
+        got = step(vec)
         if any(v is None for v in exp.values()):
             continue  # outputs are undefined until the first reset edge
         if got != exp:
