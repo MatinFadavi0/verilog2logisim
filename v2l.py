@@ -20,7 +20,6 @@ from xml.sax.saxutils import escape
 GRID = 10
 COL_W = 160      # horizontal distance between logic levels
 ROW_H = 90       # vertical distance between cells in one column
-TUNNEL_STUB = 20  # wire length from a component pin to its tunnel
 
 # Pin offsets relative to the component's loc, for the attribute values we
 # emit (facing east, gate size 50, NOT size 30, logisim_evolution flip-flop).
@@ -162,8 +161,11 @@ class Netlist:
 
 
 class CircWriter:
-    def __init__(self):
+    def __init__(self, stub=0):
         self.items = []
+        # Length of the wire between a component pin and its tunnel. 0 puts the
+        # tunnel right on the pin; wires make big circuits much slower to load.
+        self.stub = stub
 
     def comp(self, lib, name, loc, **attrs):
         a = "".join(f'\n      <a name="{k}" val="{escape(str(v), {chr(34): "&quot;"})}"/>'
@@ -180,7 +182,7 @@ class CircWriter:
 
         side=-1 puts the stub to the left (component inputs), +1 to the right.
         """
-        end = (pin[0] + side * TUNNEL_STUB, pin[1])
+        end = (pin[0] + side * self.stub, pin[1])
         self.wire(pin, end)
         if bit in ("0", "1", "x", "z"):
             val = "0x1" if bit == "1" else "0x0"
@@ -309,9 +311,9 @@ def place_cell(w, net, c, x, y):
         w.endpoint((fx + DFF_PINS["Q"][0], fy + DFF_PINS["Q"][1]), conn["Q"], net, +1)
 
 
-def convert(module_name, module):
+def convert(module_name, module, stub=0):
     net = Netlist(module)
-    w = CircWriter()
+    w = CircWriter(stub)
 
     ins = [(n, p) for n, p in net.ports.items() if p["direction"] == "input"]
     outs = [(n, p) for n, p in net.ports.items() if p["direction"] != "input"]
@@ -348,6 +350,8 @@ def main(argv=None):
     ap.add_argument("--json", help="read a yosys write_json netlist instead of running yosys",
                     action="store_true")
     ap.add_argument("--yosys", default="yosys", help="yosys executable")
+    ap.add_argument("--stub", type=int, default=0, metavar="PX",
+                    help="wire length between pins and tunnels (multiple of 10, default 0)")
     args = ap.parse_args(argv)
 
     try:
@@ -357,7 +361,7 @@ def main(argv=None):
         else:
             netlist = run_yosys(args.sources, args.top, args.yosys)
         name, module = pick_module(netlist, args.top)
-        text, net = convert(name, module)
+        text, net = convert(name, module, args.stub)
     except ConversionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
