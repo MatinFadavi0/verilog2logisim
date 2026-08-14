@@ -1,52 +1,96 @@
 # verilog2logisim
 
-Synthesizes Verilog into a gate-level schematic (`.circ`) for **Logisim-evolution 3.9**.
+Synthesizes Verilog into a schematic (`.circ`) for **Logisim-evolution 3.9**.
 
 ```
-Verilog ──yosys──▶ gate netlist (JSON) ──v2l.py──▶ .circ
+Verilog ──yosys──▶ netlist (JSON) ──v2l.py──▶ .circ
 ```
 
-Yosys flattens the design and maps it to AND / OR / XOR / NOT / 2:1 MUX gates and
-D flip-flops. `v2l.py` lays the gates out in columns by logic depth (inputs on the left,
-outputs on the right) and connects every pin through a **tunnel** labelled with the net
-name, so no wire routing is needed. Multi-bit ports become one multi-bit pin plus a splitter.
+By default Yosys keeps word-level operators, and each one becomes a Logisim multi-bit
+component:
+
+| Verilog | Logisim |
+|---|---|
+| `&` `\|` `^` `~` `~^` | AND / OR / XOR / NOT gates of the bus width |
+| `? :`, `case`, `if` | Multiplexer (case statements become mux trees) |
+| `+` `-` `*` unary `-` | Adder / Subtractor / Multiplier |
+| `==` `!=` `<` `<=` `>` `>=` | Comparator (signed or unsigned) |
+| `<<` `>>` `>>>` | barrel shifter built from Multiplexers |
+| `always @(posedge/negedge clk)` | Register with enable, falling trigger and async reset |
+| reduction / logical ops, `/` `%` | 1-bit gates |
+
+With `--gates` everything is mapped down to 1-bit AND/OR/XOR/NOT/MUX gates and D flip-flops.
+
+Components are placed in columns by logic depth (inputs left, outputs right). Every pin
+connects to a **tunnel** named after its signal, so there's no wire routing. Where a bus
+gets sliced or concatenated, the splitters are collected below the circuit.
 
 ## Usage
 
-Needs `yosys` and Python 3. `iverilog` is only needed for the tests.
+Needs `yosys` and Python 3.
 
 ```sh
 python3 v2l.py examples/adder4.v                 # -> adder4.circ
 python3 v2l.py cpu.v alu.v -t cpu -o cpu.circ    # several files, explicit top
+python3 v2l.py --gates examples/counter.v        # 1-bit gates only
+python3 v2l.py --stub 20 examples/ops.v          # short wires between pins and tunnels
 ```
 
-Open the `.circ` in Logisim-evolution.
+## Testing
 
-## Tests
+Everything is checked against **Logisim's own Verilog export**: the same path the course
+judge uses (`logisim.jar -f file.circ main ALCHITRY_AU_IO`). So each check covers the
+converter, every pin position it assumes, and Logisim's HDL generator. Running it needs
+Java, `iverilog`, and the judge repo for `logisim.jar` (`JUDGE_DIR`, default
+`~/judge`).
 
 ```sh
-tests/run_all.sh
+tests/run_all.sh          # every example, word + gate mode, vs. iverilog on the source
+judge/run_all.sh          # every homework design vs. the course testbenches
+judge/run_all.sh --gates  # same in gate mode
+judge/run.sh some.circ HW2/tb1.v   # grade any .circ (or .v) with a testbench
 ```
 
-Each example is converted, then `tests/check.py` reads the `.circ` back, simulates it in
-Python, and compares it with Icarus Verilog: every input combination for small combinational
-designs, random stimulus otherwise.
+`judge/designs/` has one reference design per homework (HW1–HW7). All of them get
+`ACCEPTED` after conversion:
 
-The checker uses the same pin positions the converter assumes, so it finds converter bugs
-but can't prove Logisim puts its pins in those places. The positions come from wires in
-existing Logisim-evolution 3.9 files. Still to confirm in Logisim itself: the order of the
-splitter ends (bit 0 assumed on top) and the D flip-flop pins.
+| design | components (word mode) | judge time |
+|---|---|---|
+| HW1 32-bit add/sub | 5 | 1 s |
+| HW2 shift/xor sequence, CSA multiplier, divider | 25 / 46 / 91 | 1 s each |
+| HW3 ALU with iterative mul/div | 369 | 3 s |
+| HW4 register file / 512-word scan-chain memory | 272 / 4,415 | 1 s / 31 s |
+| HW5 single-cycle MIPS / HW7 delay-slot MIPS + div | ~7,000 | ~75 s |
+
+`judge/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
+`~/logisim_evolution_workspace` are left alone. `tools/probe.py` finds a component's pin
+positions by asking Logisim, as described below.
+
+## Things learned from the judge
+
+- **Logisim 3.9 exports some components incorrectly.** The judge grades the exported
+  Verilog, not Logisim's own simulation, so these matter:
+  - The Shifter's exported stage 0 tests `shiftAmount == 0` instead of `shiftAmount[0]`
+    (and arithmetic shifts fill with the wrong bit). v2l builds shifters from muxes instead.
+  - The Subtractor's `borrowOut` is exported inverted. A Subtractor without the borrow
+    pins is fine; v2l chains Adders (`a + ~b + 1`) for subtraction wider than 64 bits.
+- Logisim buses are at most 64 bits. Wider internal signals are split. Adders chain their
+  carries, comparators cascade, gates, muxes and registers are cut into pieces. Ports
+  wider than 64 bits are an error.
+- Exported flip-flops update one delta cycle after the clock edge. A testbench that changes
+  an input and reads an output in the same time step as an edge sees "before the edge"
+  values (e.g. a `done` flag that stays high reads as stale). Your own circuits behave
+  the same way. Make such flags one-cycle pulses.
+- Logisim warns "gated clock" for each register clocked from an input pin. That is
+  harmless and happens for hand-drawn circuits too.
+- Wires make big circuits slow to load (8k gates: 103 s with stub wires, 38 s without),
+  so tunnels sit directly on the pins by default.
 
 ## Limitations
 
-- Asynchronous resets/sets become synchronous (`async2sync`): a reset takes effect on the
-  next clock edge.
-- Latches, memories, `inout` ports and tri-states aren't supported.
+- Latches, `inout` ports and tri-states aren't supported.
+- Memories become registers plus muxes. Mapping `reg [..] mem [..]` to Logisim's RAM
+  would make big memories much smaller.
 - The design is flattened: submodules don't become Logisim subcircuits.
-- Tunnels keep large designs correct, but they don't look like a hand-drawn schematic.
-
-## Ideas
-
-- One Logisim subcircuit per Verilog module, instead of flattening.
-- Real wire routing between adjacent columns.
-- Use Logisim's Adder, Register and Comparator blocks for word-level cells, not just gates.
+- Async reset to a nonzero value is done with XOR gates around a Register (Logisim's
+  Register can only clear to 0).
