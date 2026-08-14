@@ -17,4 +17,5 @@ hw2_div.v HW2/tb3.v
 hw3_alu.v HW3/tb.v
 hw4_regfile.v HW4/tb1.v
 hw4_mem.v HW4/tb2.v
+hw5_cpu.v HW5/tb.v
 LIST
