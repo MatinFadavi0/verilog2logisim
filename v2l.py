@@ -21,6 +21,7 @@ import sys
 import tempfile
 from xml.sax.saxutils import escape
 
+MAX_W = 64    # widest bus Logisim supports
 COL_W = 240   # horizontal distance between logic levels
 ROW_GAP = 30  # vertical gap between components in one column
 
@@ -156,7 +157,19 @@ class Builder:
         return bits
 
     def add(self, comp):
-        self.comps.append(comp)
+        """Add a component, splitting bitwise ones wider than Logisim allows."""
+        w = comp.attrs.get("width", 1)
+        if w <= MAX_W:
+            self.comps.append(comp)
+            return comp
+        if comp.kind not in ("gate", "not", "mux", "reg"):
+            raise ConversionError(f"{comp.name} wider than {MAX_W} bits is not supported")
+        for lo in range(0, w, MAX_W):
+            n = min(MAX_W, w - lo)
+            part = Comp(comp.lib, comp.name, comp.kind, dict(comp.attrs, width=n))
+            for key, (off, bits, out) in comp.pins.items():
+                part.pin(key, off, bits[lo:lo + n] if len(bits) == w else bits, out)
+            self.comps.append(part)
         return comp
 
     def connect(self, dst_bits, src_bits):
@@ -258,20 +271,55 @@ class Builder:
             a, b, t = ["0"] * w, a, "$sub"
         a, b = self.ext(a, w, signed), self.ext(b, w, signed)
         name = {"$add": "Adder", "$sub": "Subtractor", "$mul": "Multiplier"}[t]
-        c = Comp(3, name, "arith", {"width": w})
-        c.pin("A", ARITH_PINS["A"], a).pin("B", ARITH_PINS["B"], b)
-        c.pin("Y", (0, 0), y, out=True)
-        self.add(c)
+        if t == "$mul" and w > MAX_W:
+            raise ConversionError(f"multiplier wider than {MAX_W} bits is not supported")
+        carry = None
+        if t == "$sub" and w > MAX_W:
+            # Chained subtractors need borrowOut, which Logisim 3.9 exports
+            # inverted; compute a + ~b + 1 with adders instead.
+            name, b, carry = "Adder", self.gate("NOT", b), ["1"]
+        for lo in range(0, w, MAX_W):  # wide adders: chain the carry/borrow
+            n = min(MAX_W, w - lo)
+            c = Comp(3, name, "arith", {"width": n})
+            c.pin("A", ARITH_PINS["A"], a[lo:lo + n]).pin("B", ARITH_PINS["B"], b[lo:lo + n])
+            c.pin("Y", (0, 0), y[lo:lo + n], out=True)
+            if carry:
+                c.pin("CIN", ARITH_PINS["CIN"], carry)
+            if lo + n < w:
+                carry = self.fresh(1)
+                c.pin("COUT", ARITH_PINS["COUT"], carry, out=True)
+            self.add(c)
 
     def compare(self, t, a, b, y, signed):
         w = max(len(a), len(b))
+        a, b = self.ext(a, w, signed), self.ext(b, w, signed)
         out = {"$eq": "eq", "$lt": "lt", "$ge": "lt", "$gt": "gt", "$le": "gt"}[t]
-        c = Comp(3, "Comparator", "cmp", {"width": w, "mode": "twosComplement" if signed else "unsigned"})
-        c.pin("A", ARITH_PINS["A"], self.ext(a, w, signed))
-        c.pin("B", ARITH_PINS["B"], self.ext(b, w, signed))
         r = self.fresh(1) if t in ("$ge", "$le") else y[:1]
-        c.pin(out, CMP_OUT[out], r, out=True)
-        self.add(c)
+        # Compare in <= 64-bit chunks from the bottom up: a chunk decides the
+        # result unless its parts are equal, in which case the lower ones do.
+        acc = None
+        for lo in range(0, w, MAX_W):
+            n = min(MAX_W, w - lo)
+            top = lo + n == w
+            c = Comp(3, "Comparator", "cmp",
+                     {"width": n, "mode": "twosComplement" if signed and top else "unsigned"})
+            c.pin("A", ARITH_PINS["A"], a[lo:lo + n]).pin("B", ARITH_PINS["B"], b[lo:lo + n])
+            if acc is None and top:  # fits in one comparator
+                c.pin(out, CMP_OUT[out], r, out=True)
+                self.add(c)
+                break
+            res = self.fresh(1)
+            c.pin(out, CMP_OUT[out], res, out=True)
+            if out != "eq":
+                eq = self.fresh(1)
+                c.pin("eq", CMP_OUT["eq"], eq, out=True)
+            self.add(c)
+            if acc is None:
+                acc = res
+            elif out == "eq":
+                acc = self.gate("AND", res, acc, r if top else None)
+            else:
+                acc = self.mux(eq, res, acc, r if top else None)
         if t in ("$ge", "$le"):
             self.gate("NOT", r, y=y[:1])
         self.connect(y[1:], ["0"] * (len(y) - 1))
@@ -527,6 +575,8 @@ class Layout:
         for n, p in self.ports.items():
             if p["direction"] not in ("input", "output"):
                 raise ConversionError(f"inout port '{n}' is not supported")
+            if len(p["bits"]) > MAX_W:
+                raise ConversionError(f"port '{n}' is wider than Logisim's {MAX_W}-bit limit")
         port_label = {}
         for n, p in ins:
             port_label[n] = self.define_bus(p["bits"])
