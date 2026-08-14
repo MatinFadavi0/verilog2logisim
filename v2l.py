@@ -14,7 +14,6 @@ sliced or concatenated go through splitters collected below the circuit.
 """
 import argparse
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -41,7 +40,7 @@ DFF_PINS = {"D": (-10, 10), "CLK": (-10, 50), "RST": (20, 60), "SET": (20, 0), "
 # Vertical extent (top, bottom) of each component kind relative to its loc.
 EXTENT = {
     "gate": (-30, 30), "not": (-10, 10), "mux": (-20, 30), "arith": (-30, 30),
-    "cmp": (-20, 20), "shift": (-20, 20), "reg": (0, 90), "dff": (0, 60),
+    "cmp": (-20, 20), "reg": (0, 90), "dff": (0, 60),
 }
 
 WORD_SCRIPT = """\
@@ -278,24 +277,23 @@ class Builder:
         self.connect(y[1:], ["0"] * (len(y) - 1))
 
     def shift(self, t, a, b, y, a_signed):
+        # A barrel shifter built from multiplexers: stage i shifts by 2^i when
+        # b[i] is set. (Logisim's own Shifter exports wrong Verilog in 3.9:
+        # stage 0 tests shiftAmount == 0 instead of shiftAmount[0].)
         left = t in ("$shl", "$sshl")
         arith = t == "$sshr" and a_signed
         w = max(len(a), len(y))
-        # Logisim's Shifter wants a power-of-two width; padding the data with
-        # zeros (or sign bits) on top doesn't change the low bits of the result.
-        k = max(1, math.ceil(math.log2(w))) if w > 1 else 1
-        p = 1 << k
-        data = self.ext(self.ext(a, w, a_signed), p, arith)
-        amount = self.ext(b, k, False)
-        c = Comp(3, "Shifter", "shift", {"width": p, "shift": "ll" if left else ("ar" if arith else "lr")})
-        res = self.fresh(p)
-        c.pin("A", ARITH_PINS["A"], data).pin("B", ARITH_PINS["B"], amount)
-        c.pin("Y", (0, 0), res, out=True)
-        self.add(c)
-        res = res[:len(y)]
-        if len(b) > k:  # shift amounts >= 2^k shift everything out
-            fill = [data[-1]] * len(y) if arith else ["0"] * len(y)
-            self.mux([self.or_reduce(b[k:])], res, fill, y)
+        x = self.ext(a, w, a_signed)
+        fill = x[-1] if arith else "0"
+        k = 0
+        while k < len(b) and (1 << k) < w:
+            n = 1 << k
+            shifted = [fill] * n + x[:w - n] if left else x[n:] + [fill] * n
+            x = self.mux([b[k]], x, shifted)
+            k += 1
+        res = x[:len(y)]
+        if len(b) > k:  # shift amounts >= w shift everything out
+            self.mux([self.or_reduce(b[k:])], res, [fill] * len(y), y)
         else:
             self.connect(y, res)
 
