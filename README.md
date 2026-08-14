@@ -25,6 +25,16 @@ Components are placed in columns by logic depth (inputs left, outputs right). Ev
 connects to a **tunnel** named after its signal, so there's no wire routing. Where a bus
 gets sliced or concatenated, the splitters are collected below the circuit.
 
+## Layout
+
+```
+v2l.py                 the converter
+homework/HW1..HW7/     reference design per homework (.v) + its schematic (.circ)
+examples/              small test designs (.v) + their schematics (.circ)
+scripts/               judging and testing tools (see below)
+build/                 scratch output: Logisim logs, simulations, --gates schematics (git-ignored)
+```
+
 ## Usage
 
 Needs `yosys` and Python 3.
@@ -45,14 +55,15 @@ Java, `iverilog`, and the judge repo for `logisim.jar` (`JUDGE_DIR`, default
 `~/judge`).
 
 ```sh
-tests/run_all.sh          # every example, word + gate mode, vs. iverilog on the source
-judge/run_all.sh          # every homework design vs. the course testbenches
-judge/run_all.sh --gates  # same in gate mode
-judge/run.sh some.circ HW2/tb1.v   # grade any .circ (or .v) with a testbench
+scripts/test_examples.sh            # every example, word + gate mode, vs. iverilog on the source
+scripts/judge_all.sh                # every homework design vs. the course testbenches
+scripts/judge_all.sh --gates        # same in gate mode
+scripts/judge.sh some.circ tb.v     # grade any .circ (or .v) with a testbench
+python3 scripts/check.py x.v x.circ # random-stimulus check of one conversion
 ```
 
-`judge/designs/` has one reference design per homework (HW1–HW7). All of them get
-`ACCEPTED` after conversion:
+Grading a `.v` (re)writes its schematic next to it, so `homework/HW*/` always holds the
+`.circ` that was graded. All of them get `ACCEPTED`:
 
 | design | components (word mode) | judge time |
 |---|---|---|
@@ -62,8 +73,8 @@ judge/run.sh some.circ HW2/tb1.v   # grade any .circ (or .v) with a testbench
 | HW4 register file / 512-word scan-chain memory | 272 / 4,415 | 1 s / 31 s |
 | HW5 single-cycle MIPS / HW7 delay-slot MIPS + div | ~7,000 | ~75 s |
 
-`judge/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
-`~/logisim_evolution_workspace` are left alone. `tools/probe.py` finds a component's pin
+`scripts/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
+`~/logisim_evolution_workspace` are left alone. `scripts/probe.py` finds a component's pin
 positions by asking Logisim, as described below.
 
 ## Things learned from the judge
