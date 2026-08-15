@@ -13,7 +13,7 @@
   <lib desc="#Memory" name="4"/>
   <lib desc="#I/O" name="5"/>
   <lib desc="#Base" name="8"/>
-  <main name="counter"/>
+  <main name="counter_2"/>
   <options>
     <a name="gateUndefined" val="ignore"/>
     <a name="simlimit" val="1000"/>
@@ -30,9 +30,9 @@
     <tool lib="8" name="Wiring Tool"/>
     <tool lib="8" name="Text Tool"/>
   </toolbar>
-  <circuit name="counter">
+  <circuit name="counter_2">
     <a name="appearance" val="logisim_evolution"/>
-    <a name="circuit" val="counter"/>
+    <a name="circuit" val="counter_2"/>
     <a name="circuitnamedboxfixedsize" val="true"/>
     <a name="simulationFrequency" val="1.0"/>
     <comp lib="0" loc="(190,90)" name="Pin">
