@@ -46,14 +46,14 @@ proc
 flatten
 opt_expr
 opt_clean
-opt -nosdff -nodffe
+opt -nosdff
 memory
-opt -nosdff -nodffe
+opt -nosdff
 wreduce
 pmuxtree
 techmap t:$shiftx t:$shift t:$bmux t:$demux t:$lut t:$sop t:$div t:$mod t:$divfloor t:$modfloor t:$pow
-simplemap t:$reduce_* t:$logic_* t:$ne t:$nex t:$eqx t:$_SDFF*
-opt -nosdff -nodffe
+simplemap t:$reduce_xor t:$reduce_xnor t:$_SDFF*
+opt -nosdff
 setundef -undriven -zero
 setundef -zero
 opt_clean -purge
@@ -145,6 +145,18 @@ class Builder:
         self.alias = {}
         nets = [b for n in module["netnames"].values() for b in n["bits"] if isinstance(b, int)]
         self.next_net = max(nets + [1]) + 1
+        # Which bus each bit comes from: (driver, index). Used to tell a real
+        # bus apart from a concatenation of unrelated signals.
+        self.origin = {}
+        drivers = [(n, p["bits"]) for n, p in module["ports"].items() if p["direction"] == "input"]
+        for name, c in module["cells"].items():
+            for port, bits in c["connections"].items():
+                if c.get("port_directions", {}).get(port) == "output":
+                    drivers.append(((name, port), bits))
+        for key, bits in drivers:
+            for i, b in enumerate(bits):
+                if isinstance(b, int):
+                    self.origin[b] = (key, i)
 
     def fresh(self, n):
         bits = list(range(self.next_net, self.next_net + n))
@@ -206,15 +218,6 @@ class Builder:
         self.add(c)
         return y
 
-    def or_reduce(self, bits):
-        bits = list(bits)
-        while len(bits) > 1:
-            nxt = [self.gate("OR", [bits[i]], [bits[i + 1]])[0] for i in range(0, len(bits) - 1, 2)]
-            if len(bits) % 2:
-                nxt.append(bits[-1])
-            bits = nxt
-        return bits[0] if bits else "0"
-
     # --- cell handlers -----------------------------------------------------
     def cell(self, name, c):
         t, p, conn = c["type"], c.get("parameters", {}), c["connections"]
@@ -248,8 +251,21 @@ class Builder:
             self.mux(g("S"), g("A"), g("B"), g("Y"))
         elif t in ("$add", "$sub", "$mul", "$neg"):
             self.arith(t, g("A"), g("B"), g("Y"), a_signed and b_signed if t != "$neg" else a_signed)
-        elif t in ("$eq", "$lt", "$le", "$gt", "$ge"):
+        elif t in ("$eq", "$ne", "$eqx", "$nex", "$lt", "$le", "$gt", "$ge"):
+            t = {"$eqx": "$eq", "$nex": "$ne"}.get(t, t)
             self.compare(t, g("A"), g("B"), g("Y"), a_signed and b_signed)
+        elif t in ("$reduce_or", "$reduce_bool"):
+            self.connect(g("Y"), [self.nonzero(g("A"))] + ["0"] * (len(g("Y")) - 1))
+        elif t == "$logic_not":
+            self.gate("NOT", [self.nonzero(g("A"))], y=g("Y")[:1])
+            self.connect(g("Y")[1:], ["0"] * (len(g("Y")) - 1))
+        elif t == "$reduce_and":
+            self.connect(g("Y"), [self.reduce(g("A"), "AND")] + ["0"] * (len(g("Y")) - 1))
+        elif t in ("$logic_and", "$logic_or"):
+            y = g("Y")
+            self.gate("AND" if t == "$logic_and" else "OR",
+                      [self.nonzero(g("A"))], [self.nonzero(g("B"))], y[:1])
+            self.connect(y[1:], ["0"] * (len(y) - 1))
         elif t in ("$shl", "$sshl", "$shr", "$sshr"):
             self.shift(t, g("A"), g("B"), g("Y"), a_signed)
         elif t in ("$dff", "$dffe", "$adff", "$adffe"):
@@ -288,8 +304,8 @@ class Builder:
     def compare(self, t, a, b, y, signed):
         w = max(len(a), len(b))
         a, b = self.ext(a, w, signed), self.ext(b, w, signed)
-        out = {"$eq": "eq", "$lt": "lt", "$ge": "lt", "$gt": "gt", "$le": "gt"}[t]
-        r = self.fresh(1) if t in ("$ge", "$le") else y[:1]
+        out = {"$eq": "eq", "$ne": "eq", "$lt": "lt", "$ge": "lt", "$gt": "gt", "$le": "gt"}[t]
+        r = self.fresh(1) if t in ("$ge", "$le", "$ne") else y[:1]
         # Compare in <= 64-bit chunks from the bottom up: a chunk decides the
         # result unless its parts are equal, in which case the lower ones do.
         acc = None
@@ -315,9 +331,49 @@ class Builder:
                 acc = self.gate("AND", res, acc, r if top else None)
             else:
                 acc = self.mux(eq, res, acc, r if top else None)
-        if t in ("$ge", "$le"):
+        if t in ("$ge", "$le", "$ne"):
             self.gate("NOT", r, y=y[:1])
         self.connect(y[1:], ["0"] * (len(y) - 1))
+
+    def groups(self, bits):
+        """Split bits into runs that are consecutive bits of one bus."""
+        out = []
+        for b in bits:
+            o = self.origin.get(b)
+            last = out[-1] if out else None
+            if o and last and last[0] == o[0] and last[1] + len(last[2]) == o[1]:
+                last[2].append(b)
+            else:
+                out.append([o[0] if o else None, o[1] if o else 0, [b]])
+        return [g[2] for g in out]
+
+    def reduce(self, a, op):
+        """1 bit: OR (any bit set) or AND (all bits set) over `a`.
+
+        Each multi-bit bus inside `a` is tested with one Comparator (== 0 or
+        == all ones); separate signals are combined with real gates, which
+        also keeps Verilog's x behaviour (1 | x = 1) for control logic."""
+        terms = []
+        for g in self.groups(a):
+            if len(g) == 1:
+                terms.append(g[0])
+            elif op == "OR":
+                r = self.fresh(1)
+                self.compare("$ne", g, ["0"] * len(g), r, False)
+                terms.append(r[0])
+            else:
+                r = self.fresh(1)
+                self.compare("$eq", g, ["1"] * len(g), r, False)
+                terms.append(r[0])
+        while len(terms) > 1:
+            nxt = [self.gate(op, [terms[i]], [terms[i + 1]])[0] for i in range(0, len(terms) - 1, 2)]
+            if len(terms) % 2:
+                nxt.append(terms[-1])
+            terms = nxt
+        return terms[0]
+
+    def nonzero(self, a):
+        return self.reduce(a, "OR")
 
     def shift(self, t, a, b, y, a_signed):
         # A barrel shifter built from multiplexers: stage i shifts by 2^i when
@@ -336,7 +392,7 @@ class Builder:
             k += 1
         res = x[:len(y)]
         if len(b) > k:  # shift amounts >= w shift everything out
-            self.mux([self.or_reduce(b[k:])], res, [fill] * len(y), y)
+            self.mux([self.nonzero(b[k:])], res, [fill] * len(y), y)
         else:
             self.connect(y, res)
 
