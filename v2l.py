@@ -14,6 +14,7 @@ sliced or concatenated go through splitters collected below the circuit.
 """
 import argparse
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -167,6 +168,7 @@ class Builder:
 
     def add(self, comp):
         """Add a component, splitting bitwise ones wider than Logisim allows."""
+        comp.rank = getattr(self, "rank", 0)
         w = comp.attrs.get("width", 1)
         if w <= MAX_W:
             self.comps.append(comp)
@@ -176,6 +178,7 @@ class Builder:
         for lo in range(0, w, MAX_W):
             n = min(MAX_W, w - lo)
             part = Comp(comp.lib, comp.name, comp.kind, dict(comp.attrs, width=n))
+            part.rank = comp.rank
             for key, (off, bits, out) in comp.pins.items():
                 part.pin(key, off, bits[lo:lo + n] if len(bits) == w else bits, out)
             self.comps.append(part)
@@ -222,6 +225,10 @@ class Builder:
 
     # --- cell handlers -----------------------------------------------------
     def cell(self, name, c):
+        # The source line orders the components like the Verilog does; the
+        # layout uses it to decide which way loops (e.g. pipeline feedback) go.
+        src = re.search(r":(\d+)\.", c.get("attributes", {}).get("src", ""))
+        self.rank = int(src.group(1)) if src else 0
         t, p, conn = c["type"], c.get("parameters", {}), c["connections"]
         g = lambda k: conn.get(k, [])  # noqa: E731
         a_signed, b_signed = pval(p, "A_SIGNED"), pval(p, "B_SIGNED")
