@@ -5,6 +5,7 @@ This is an approximation of how Logisim draws things, good enough to judge
 layout and wiring without opening Logisim.
 
 usage: render.py design.circ [out.png] [--circuit NAME] [--scale S]
+       (--circuit picks a subcircuit; the default is the main circuit)
 """
 import argparse
 import os
@@ -115,6 +116,20 @@ def draw_comp(name, x, y, a, out, bbox):
     elif name == "Text":
         out.append(text(x, y, a.get("text", ""), 12, color="#555"))
         bbox(x - 40, y - 12, x + 40, y)
+    elif name in SUBCIRCUIT:  # SUBCIRCUIT: logisim_evolution default box
+        ins, outs = SUBCIRCUIT[name]
+        n = max(len(ins), len(outs), 1)
+        x0 = x - 220 if outs else x
+        out.append(rect(x0 + 10, y - 10, x0 + 210, y + 20 * n + 10, "#f7f7f7"))
+        out.append(rect(x0 + 10, y + 20 * n - 10, x0 + 210, y + 20 * n + 10, "#333"))
+        out.append(text(x0 + 110, y + 20 * n + 4, name, 11, color="#fff", weight="bold"))
+        for i, lab in enumerate(ins):
+            out.append(text(x0 + 14, y + 20 * i + 4, lab, 9, "start", "#444"))
+        for i, lab in enumerate(outs):
+            out.append(text(x0 + 206, y + 20 * i + 4, lab, 9, "end", "#444"))
+        if label:
+            out.append(text(x0 + 110, y - 14, label, 10, weight="bold", color="#226"))
+        bbox(x0, y - 24, x0 + 220, y + 20 * n + 10)
     else:
         out.append(rect(x - 30, y - 20, x, y + 20, "#fee"))
         out.append(text(x - 15, y + 4, name[:6], 8))
@@ -123,9 +138,25 @@ def draw_comp(name, x, y, a, out, bbox):
         out.append(text(x - 2, y + 30 if name != "Register" else y + 104, f"/{w}", 8, "end", "#888"))
 
 
+SUBCIRCUIT = {}
+
+
+def pin_order(c):
+    """Input and output pin labels of a circuit in Logisim's box order."""
+    ins, outs = [], []
+    for comp in c.findall("comp"):
+        if comp.get("name") == "Pin":
+            a = {e.get("name"): e.get("val") for e in comp.findall("a")}
+            x, y = pt(comp.get("loc"))
+            (outs if a.get("output") == "true" else ins).append((y, x, a.get("label", "")))
+    return [l for *_, l in sorted(ins)], [l for *_, l in sorted(outs)]
+
+
 def render(path, circuit=None):
     root = ET.parse(path).getroot()
     circs = root.findall("circuit")
+    for c in circs:
+        SUBCIRCUIT[c.get("name")] = pin_order(c)
     c = next((c for c in circs if c.get("name") == circuit), None) if circuit else None
     if c is None:
         main = root.find("main")
