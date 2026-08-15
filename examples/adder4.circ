@@ -41,130 +41,55 @@
       <a name="label" val="a"/>
       <a name="width" val="4"/>
     </comp>
-    <comp lib="0" loc="(190,140)" name="Pin">
+    <comp lib="0" loc="(190,90)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="east"/>
       <a name="label" val="b"/>
       <a name="width" val="4"/>
     </comp>
-    <comp lib="0" loc="(190,210)" name="Pin">
+    <comp lib="0" loc="(190,110)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="east"/>
       <a name="label" val="cin"/>
       <a name="width" val="1"/>
     </comp>
-    <comp lib="3" loc="(390,110)" name="Adder">
-      <a name="width" val="5"/>
+    <comp lib="3" loc="(310,100)" name="Adder">
+      <a name="width" val="4"/>
     </comp>
-    <wire from="(330,100)" to="(350,100)"/>
-    <wire from="(330,120)" to="(350,120)"/>
-    <comp lib="3" loc="(490,140)" name="Adder">
-      <a name="width" val="5"/>
-    </comp>
-    <wire from="(430,130)" to="(450,130)"/>
-    <wire from="(430,150)" to="(450,150)"/>
-    <comp lib="0" loc="(640,110)" name="Pin">
+    <wire from="(250,90)" to="(270,90)"/>
+    <wire from="(250,110)" to="(270,110)"/>
+    <wire from="(290,80)" to="(290,70)"/>
+    <wire from="(290,70)" to="(250,70)"/>
+    <wire from="(290,120)" to="(290,130)"/>
+    <wire from="(290,130)" to="(310,130)"/>
+    <comp lib="0" loc="(380,100)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="west"/>
       <a name="output" val="true"/>
       <a name="label" val="sum"/>
       <a name="width" val="4"/>
     </comp>
-    <wire from="(610,110)" to="(640,110)"/>
-    <comp lib="0" loc="(630,130)" name="Pin">
+    <wire from="(350,100)" to="(380,100)"/>
+    <comp lib="0" loc="(370,130)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="west"/>
       <a name="output" val="true"/>
       <a name="label" val="cout"/>
       <a name="width" val="1"/>
     </comp>
-    <wire from="(610,130)" to="(630,130)"/>
-    <comp lib="0" loc="(290,60)" name="Splitter">
-      <a name="facing" val="west"/>
-      <a name="fanout" val="2"/>
-      <a name="incoming" val="5"/>
-      <a name="appear" val="left"/>
-      <a name="bit0" val="0"/>
-      <a name="bit1" val="0"/>
-      <a name="bit2" val="0"/>
-      <a name="bit3" val="0"/>
-      <a name="bit4" val="1"/>
-    </comp>
-    <wire from="(230,70)" to="(270,70)"/>
-    <comp lib="0" loc="(270,80)" name="Constant">
-      <a name="facing" val="east"/>
-      <a name="width" val="1"/>
-      <a name="value" val="0x0"/>
-    </comp>
-    <comp lib="0" loc="(290,130)" name="Splitter">
-      <a name="facing" val="west"/>
-      <a name="fanout" val="2"/>
-      <a name="incoming" val="5"/>
-      <a name="appear" val="left"/>
-      <a name="bit0" val="0"/>
-      <a name="bit1" val="0"/>
-      <a name="bit2" val="0"/>
-      <a name="bit3" val="0"/>
-      <a name="bit4" val="1"/>
-    </comp>
-    <wire from="(230,140)" to="(270,140)"/>
-    <comp lib="0" loc="(270,150)" name="Constant">
-      <a name="facing" val="east"/>
-      <a name="width" val="1"/>
-      <a name="value" val="0x0"/>
-    </comp>
-    <comp lib="0" loc="(390,180)" name="Splitter">
-      <a name="facing" val="west"/>
-      <a name="fanout" val="2"/>
-      <a name="incoming" val="5"/>
-      <a name="appear" val="left"/>
-      <a name="bit0" val="0"/>
-      <a name="bit1" val="1"/>
-      <a name="bit2" val="1"/>
-      <a name="bit3" val="1"/>
-      <a name="bit4" val="1"/>
-    </comp>
-    <wire from="(330,190)" to="(370,190)"/>
-    <comp lib="0" loc="(370,200)" name="Constant">
-      <a name="facing" val="east"/>
-      <a name="width" val="4"/>
-      <a name="value" val="0x0"/>
-    </comp>
-    <comp lib="0" loc="(550,140)" name="Splitter">
-      <a name="facing" val="east"/>
-      <a name="fanout" val="2"/>
-      <a name="incoming" val="5"/>
-      <a name="appear" val="left"/>
-      <a name="bit0" val="0"/>
-      <a name="bit1" val="0"/>
-      <a name="bit2" val="0"/>
-      <a name="bit3" val="0"/>
-      <a name="bit4" val="1"/>
-    </comp>
-    <wire from="(530,140)" to="(550,140)"/>
-    <wire from="(230,210)" to="(290,210)"/>
-    <wire from="(190,70)" to="(230,70)"/>
-    <wire from="(190,140)" to="(230,140)"/>
-    <wire from="(190,210)" to="(230,210)"/>
-    <wire from="(290,60)" to="(300,60)"/>
-    <wire from="(300,100)" to="(330,100)"/>
-    <wire from="(300,60)" to="(300,100)"/>
-    <wire from="(290,130)" to="(300,130)"/>
-    <wire from="(300,120)" to="(330,120)"/>
-    <wire from="(300,120)" to="(300,130)"/>
-    <wire from="(290,210)" to="(300,210)"/>
-    <wire from="(300,190)" to="(330,190)"/>
-    <wire from="(300,190)" to="(300,210)"/>
-    <wire from="(390,110)" to="(400,110)"/>
-    <wire from="(400,130)" to="(430,130)"/>
-    <wire from="(400,110)" to="(400,130)"/>
-    <wire from="(390,180)" to="(400,180)"/>
-    <wire from="(400,150)" to="(430,150)"/>
-    <wire from="(400,150)" to="(400,180)"/>
-    <wire from="(490,140)" to="(530,140)"/>
-    <wire from="(570,130)" to="(610,130)"/>
-    <wire from="(570,120)" to="(580,120)"/>
-    <wire from="(580,110)" to="(610,110)"/>
-    <wire from="(580,110)" to="(580,120)"/>
+    <wire from="(350,130)" to="(370,130)"/>
+    <wire from="(190,70)" to="(200,70)"/>
+    <wire from="(200,70)" to="(200,80)"/>
+    <wire from="(190,90)" to="(220,90)"/>
+    <wire from="(220,110)" to="(250,110)"/>
+    <wire from="(220,90)" to="(220,110)"/>
+    <wire from="(190,110)" to="(210,110)"/>
+    <wire from="(210,70)" to="(250,70)"/>
+    <wire from="(210,70)" to="(210,110)"/>
+    <wire from="(230,90)" to="(250,90)"/>
+    <wire from="(230,80)" to="(230,90)"/>
+    <wire from="(200,80)" to="(230,80)"/>
+    <wire from="(310,100)" to="(350,100)"/>
+    <wire from="(310,130)" to="(350,130)"/>
   </circuit>
 </project>
