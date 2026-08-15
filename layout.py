@@ -287,6 +287,12 @@ class Schematic:
                         (node.kind == "sub" and t.key.lower() in GLOBAL_PORT_NAMES):
                     self.globals.add(t.net)
         for net in self.globals:
+            # An unnamed global net (e.g. !rst feeding a subcircuit's rst_n)
+            # takes the name of the subcircuit port it feeds.
+            if net[0] == "bus" and not self.bus_named.get(net[1]):
+                port = next((t.key for t in self.sinks[net] if t.node.kind == "sub"), None)
+                if port and net not in self.net_label:
+                    self.net_label[net] = self.unique(port)
             for t in self.sinks[net] + [self.driver_term[net]]:
                 t.tunnel = self.label(net)
 
