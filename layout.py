@@ -32,6 +32,8 @@ EXTENT = {"gate": (-50, 0, -30, 30), "xor": (-60, 0, -30, 30), "not": (-30, 0, -
           "mux": (-30, 0, -20, 30), "arith": (-40, 0, -30, 30), "cmp": (-40, 0, -20, 20),
           "reg": (0, 60, -20, 100), "dff": (-10, 50, -20, 70)}
 GLOBAL_PINS = ("CLK", "RST", "SET")
+# Subcircuit ports that get tunnels like clock and reset do.
+GLOBAL_PORT_NAMES = {"clk", "clock", "rst", "reset", "rst_n", "reset_n", "rstn"}
 
 
 def text_w(s, per=7, pad=16):
@@ -204,7 +206,7 @@ class Schematic:
             self.nodes.append(node)
         for c in b.comps:
             kind = "xor" if c.name == "XOR Gate" else c.kind
-            node = Node(kind, EXTENT[kind], c)
+            node = Node(kind, getattr(c, "extent", None) or EXTENT[kind], c)
             for key, (off, bits, out) in c.pins.items():
                 side, row = SIDE.get((c.kind, key), (None, None))
                 t = node.term(key, off[0], off[1], out, side, row)
@@ -242,7 +244,10 @@ class Schematic:
         # Clock and reset nets are drawn with tunnels everywhere.
         for node in self.nodes:
             for t in node.ins:
-                if t.key in GLOBAL_PINS and t.net is not None and node.seq:
+                if t.net is None:
+                    continue
+                if (t.key in GLOBAL_PINS and node.seq) or \
+                        (node.kind == "sub" and t.key.lower() in GLOBAL_PORT_NAMES):
                     self.globals.add(t.net)
         for net in self.globals:
             for t in self.sinks[net] + [self.driver_term[net]]:
@@ -309,7 +314,7 @@ class Schematic:
 
     # --- columns -----------------------------------------------------------
     def assign_layers(self):
-        succ, npred = defaultdict(list), defaultdict(int)
+        succ = defaultdict(list)
         for node in self.nodes:
             for t in node.ins:
                 if t.net is None or t.net in self.globals:
@@ -318,7 +323,32 @@ class Schematic:
                 if d.seq or d is node:
                     continue
                 succ[id(d)].append(node)
-                npred[id(node)] += 1
+        # Loops can still pass through subcircuits (state lives inside them).
+        # Drop the edges that close a loop; they are drawn like register
+        # feedback, with tunnels.
+        state, back = {}, set()
+        for root in self.nodes:
+            if id(root) in state:
+                continue
+            stack = [(root, iter(succ[id(root)]))]
+            state[id(root)] = 1
+            while stack:
+                n, it = stack[-1]
+                for s in it:
+                    if state.get(id(s)) == 1:
+                        back.add((id(n), id(s)))
+                    elif id(s) not in state:
+                        state[id(s)] = 1
+                        stack.append((s, iter(succ[id(s)])))
+                        break
+                else:
+                    state[id(n)] = 2
+                    stack.pop()
+        npred = defaultdict(int)
+        for n in self.nodes:
+            succ[id(n)] = [s for s in succ[id(n)] if (id(n), id(s)) not in back]
+            for s in succ[id(n)]:
+                npred[id(s)] += 1
         order, queue = [], [n for n in self.nodes if npred[id(n)] == 0]
         while queue:
             n = queue.pop()
@@ -327,8 +357,6 @@ class Schematic:
                 npred[id(s)] -= 1
                 if npred[id(s)] == 0:
                     queue.append(s)
-        if len(order) != len(self.nodes):
-            raise RuntimeError("combinational loop")
         for n in order:
             if n.kind != "in":
                 n.layer = max(n.layer, 1)
@@ -585,7 +613,8 @@ class Schematic:
         a = "".join(f'\n      <a name="{k}" val="{escape(str(v), {chr(34): "&quot;"})}"/>'
                     for k, v in attrs.items())
         end = f">{a}\n    </comp>" if attrs else "/>"
-        self.items.append(f'    <comp lib="{lib}" loc="({loc[0]},{loc[1]})" name="{name}"{end}')
+        lib_attr = "" if lib is None else f'lib="{lib}" '
+        self.items.append(f'    <comp {lib_attr}loc="({loc[0]},{loc[1]})" name="{escape(name)}"{end}')
 
     def wire(self, a, b):
         if a != b:
@@ -615,6 +644,9 @@ class Schematic:
         return left, right
 
     def render(self, name, header):
+        """Lay out this module; returns its <circuit> element. Afterwards
+        self.inputs / self.outputs list port names in the order Logisim
+        gives them on the subcircuit's box (top to bottom)."""
         self.build()
         self.assign_layers()
         self.connect()
@@ -692,7 +724,11 @@ class Schematic:
                     jogs[(e["net"], e["jog"])].append(tx)
             for (net, y), xs in jogs.items():
                 self.wire((min(xs), y), (max(xs), y))
-        return header.format(name=escape(name)) + "\n".join(self.items) + "\n  </circuit>\n</project>\n"
+        def order(kind):
+            ns = sorted((n for n in self.nodes if n.kind == kind), key=lambda n: (n.oy, n.ox))
+            return [n.attrs["label"] for n in ns]
+        self.inputs, self.outputs = order("in"), order("out")
+        return header.format(name=escape(name)) + "\n".join(self.items) + "\n  </circuit>\n"
 
     def net_width(self, net):
         if net[0] == "bus":

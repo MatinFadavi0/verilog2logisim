@@ -43,7 +43,7 @@ WORD_SCRIPT = """\
 {reads}
 hierarchy -check {top}
 proc
-flatten
+{flatten}
 opt_expr
 opt_clean
 opt -nosdff
@@ -79,14 +79,15 @@ class ConversionError(Exception):
     pass
 
 
-def run_yosys(sources, top, yosys="yosys", gates=False):
+def run_yosys(sources, top, yosys="yosys", gates=False, flat=False):
     if shutil.which(yosys) is None:
         raise ConversionError(f"'{yosys}' not found; install Yosys first")
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "netlist.json")
         reads = "\n".join(f'read_verilog -sv "{os.path.abspath(s)}"' for s in sources)
         script = (GATE_SCRIPT if gates else WORD_SCRIPT).format(
-            reads=reads, top=f"-top {top}" if top else "-auto-top", out=out)
+            reads=reads, top=f"-top {top}" if top else "-auto-top", out=out,
+            flatten="flatten" if flat else "")
         ys = os.path.join(tmp, "flow.ys")
         with open(ys, "w") as f:
             f.write(script)
@@ -139,8 +140,9 @@ class Comp:
 class Builder:
     """Turns yosys cells into Logisim components over a shared net space."""
 
-    def __init__(self, module):
+    def __init__(self, module, subs=None):
         self.module = module
+        self.subs = subs or {}     # yosys module name -> SubInfo
         self.comps = []
         self.alias = {}
         nets = [b for n in module["netnames"].values() for b in n["bits"] if isinstance(b, int)]
@@ -225,7 +227,9 @@ class Builder:
         a_signed, b_signed = pval(p, "A_SIGNED"), pval(p, "B_SIGNED")
 
         fine = {"$_AND_": "AND", "$_OR_": "OR", "$_XOR_": "XOR"}
-        if t in fine:
+        if t in self.subs:
+            self.subcircuit(name, self.subs[t], conn)
+        elif t in fine:
             self.gate(fine[t], g("A"), g("B"), g("Y"))
         elif t == "$_NOT_":
             self.gate("NOT", g("A"), y=g("Y"))
@@ -396,6 +400,32 @@ class Builder:
         else:
             self.connect(y, res)
 
+    def subcircuit(self, inst, info, conn):
+        # Logisim's default ("logisim_evolution", fixed size) box: the anchor
+        # is the top output; inputs are 220 px to its left; ports are 20 px
+        # apart in the order of the pins' positions inside the subcircuit.
+        n = max(len(info.inputs), len(info.outputs), 1)
+        label = "".join(ch if ch.isalnum() else "_" for ch in inst.split(".")[-1].lstrip("\\$")).strip("_")
+        if not label or label[0].isdigit():
+            label = "u_" + label
+        self.labels = getattr(self, "labels", set())
+        base, k = label, 2
+        while label.lower() in self.labels or label in self.module["ports"]:
+            label, k = f"{base}_{k}", k + 1
+        self.labels.add(label.lower())
+        c = Comp(None, info.circuit, "sub", {"label": label})
+        if info.outputs:
+            for i, port in enumerate(info.inputs):
+                c.pin(port, (-220, 20 * i), conn[port])
+            for i, port in enumerate(info.outputs):
+                c.pin(port, (0, 20 * i), conn[port], out=True)
+            c.extent = (-220, 0, -30, 20 * n + 10)
+        else:
+            for i, port in enumerate(info.inputs):
+                c.pin(port, (0, 20 * i), conn[port])
+            c.extent = (0, 220, -30, 20 * n + 10)
+        self.add(c)
+
     def register(self, c):
         p, conn = c.get("parameters", {}), c["connections"]
         w = pval(p, "WIDTH", 1)
@@ -446,7 +476,7 @@ class Builder:
         self.add(f)
 
 
-HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+PROJECT_HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <project source="3.9.0" version="1.0">
   This file is intended to be loaded by Logisim-evolution v3.9.0(https://github.com/logisim-evolution/).
 
@@ -478,6 +508,9 @@ HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="no"?>
     <tool lib="8" name="Wiring Tool"/>
     <tool lib="8" name="Text Tool"/>
   </toolbar>
+"""
+
+CIRCUIT_HEADER = """\
   <circuit name="{name}">
     <a name="appearance" val="logisim_evolution"/>
     <a name="circuit" val="{name}"/>
@@ -486,12 +519,76 @@ HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 """
 
 
-def convert(module_name, module):
-    b = Builder(module)
-    for name, c in module["cells"].items():
-        b.cell(name, c)
-    sch = layout.Schematic(module, b)
-    return sch.render(module_name, HEADER), b
+class SubInfo:
+    def __init__(self, circuit, inputs, outputs):
+        self.circuit, self.inputs, self.outputs = circuit, inputs, outputs
+
+
+# Names Logisim's HDL export uses for its own modules; a circuit must not
+# take one of them.
+RESERVED = {"main", "adder", "subtractor", "multiplier", "divider", "comparator", "shifter",
+            "negator", "and_gate", "or_gate", "xor_gate", "not_gate", "register_flip_flop",
+            "d_flipflop", "logisimtoplevelshell", "ram", "rom", "counter"}
+
+
+def circuit_name(yosys_name, taken):
+    """A readable, unique Logisim circuit name for a yosys module name such
+    as '$paramod\\bank\\N=8'."""
+    name = yosys_name.lstrip("\\$")
+    if name.startswith("paramod"):
+        # $paramod\bank\W=s32'00000000000000000000000000000100 -> bank_W4
+        parts = [p for p in name.split("\\")[1:] if p]
+        for i, p in enumerate(parts[1:], 1):
+            key, _, val = p.partition("=")
+            bits = val.split("'")[-1]
+            if bits and set(bits) <= {"0", "1"}:
+                val = str(int(bits, 2))
+            parts[i] = key + val
+        name = "_".join(parts)
+    name = "".join(ch if ch.isalnum() else "_" for ch in name).strip("_") or "sub"
+    if name[0].isdigit():
+        name = "m_" + name
+    base, k = name, 2
+    while name.lower() in taken or name.lower() in RESERVED:
+        name, k = f"{base}_{k}", k + 1
+    taken.add(name.lower())
+    return name
+
+
+def convert(netlist, top):
+    """Convert the top module and every module it uses. Returns the .circ
+    text and per-circuit component lists (for the summary)."""
+    mods = netlist["modules"]
+    order, seen = [], set()
+
+    def visit(m):
+        if m in seen:
+            return
+        seen.add(m)
+        for c in mods[m]["cells"].values():
+            if c["type"] in mods:
+                visit(c["type"])
+        order.append(m)
+    visit(top)
+
+    taken = set()
+    names = {m: ("main" if m == top and top == "main" else None) for m in order}
+    if names[top]:
+        taken.add("main")
+    for m in order:
+        if names[m] is None:
+            names[m] = circuit_name(m, taken)
+    subs, circuits, comps = {}, [], {}
+    for m in order:  # children first, so their port order is known
+        b = Builder(mods[m], subs)
+        for name, c in mods[m]["cells"].items():
+            b.cell(name, c)
+        sch = layout.Schematic(mods[m], b)
+        circuits.append(sch.render(names[m], CIRCUIT_HEADER))
+        subs[m] = SubInfo(names[m], sch.inputs, sch.outputs)
+        comps[names[m]] = b.comps
+    text = PROJECT_HEADER.format(name=escape(names[top])) + "".join(reversed(circuits)) + "</project>\n"
+    return text, names[top], comps
 
 
 def main(argv=None):
@@ -501,6 +598,8 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="output .circ file (default: <top>.circ)")
     ap.add_argument("--gates", action="store_true",
                     help="map to 1-bit gates and flip-flops instead of multi-bit components")
+    ap.add_argument("--flat", action="store_true",
+                    help="flatten the design into one circuit instead of one subcircuit per module")
     ap.add_argument("--json", action="store_true",
                     help="read a yosys write_json netlist instead of running yosys")
     ap.add_argument("--yosys", default="yosys", help="yosys executable")
@@ -511,18 +610,18 @@ def main(argv=None):
             with open(args.sources[0]) as f:
                 netlist = json.load(f)
         else:
-            netlist = run_yosys(args.sources, args.top, args.yosys, args.gates)
+            netlist = run_yosys(args.sources, args.top, args.yosys, args.gates, args.flat)
         name, module = pick_module(netlist, args.top)
-        text, b = convert(name, module)
+        text, cname, comps = convert(netlist, name)
     except ConversionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
-    out = args.output or f"{name}.circ"
+    out = args.output or f"{cname}.circ"
     with open(out, "w") as f:
         f.write(text)
     counts = {}
-    for c in b.comps:
+    for c in comps[cname]:
         key = c.name.replace(" Gate", "")
         if "width" in c.attrs and c.attrs["width"] != 1:
             key += f"/{c.attrs['width']}"
@@ -530,7 +629,9 @@ def main(argv=None):
     summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:8])
     if len(counts) > 8:
         summary += ", ..."
-    print(f"wrote {out}: module '{name}', {len(b.comps)} components ({summary or 'none'})")
+    total = sum(len(v) for v in comps.values())
+    subs = f", {len(comps) - 1} subcircuits, {total} components in all" if len(comps) > 1 else ""
+    print(f"wrote {out}: module '{name}', {len(comps[cname])} components ({summary or 'none'}){subs}")
     return 0
 
 
