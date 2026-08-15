@@ -32,8 +32,14 @@ The schematic is laid out like a hand-drawn one (`layout.py`):
 
 `python3 scripts/render.py x.circ` draws a quick PNG preview without opening Logisim.
 
-Readability follows the Verilog: a small module gives a clean schematic, but one flat module
-with hundreds of operators (like the HW3 ALU) is still a big sheet.
+**Hierarchy:** every Verilog module becomes a Logisim subcircuit, drawn as a box in its
+parent, and a module used many times is defined once. Write the Verilog in blocks and the
+schematic comes out in blocks, e.g. the HW5 CPU is `imem`/`dmem` (each 8 × `bank64`, each
+8 × `bank8`), `regfile`, `decode`, `alu`. `--flat` merges everything into one sheet.
+
+**Arrays** (`reg [31:0] R [0:31]`) become one Register per word, a Decoder on the write
+address feeding the registers' enables, and one Multiplexer per read, like a hand-drawn
+register file. Sign/zero extension uses a Bit Extender.
 
 ## Layout
 
@@ -79,8 +85,8 @@ Grading a `.v` (re)writes its schematic next to it, so `homework/HW*/` always ho
 | HW1 32-bit add/sub | 5 | 1 s |
 | HW2 shift/xor sequence, CSA multiplier, divider | 25 / 46 / 91 | 1 s each |
 | HW3 ALU with iterative mul/div | 369 | 3 s |
-| HW4 register file / 512-word scan-chain memory | 272 / 4,415 | 1 s / 31 s |
-| HW5 single-cycle MIPS / HW7 delay-slot MIPS + div | ~7,000 | ~75 s |
+| HW4 register file / 512-word scan-chain memory (3 nested subcircuits) | ~100 / 1 instance | 1 s / 3 s |
+| HW5 single-cycle MIPS / HW7 delay-slot MIPS + div | 25 on the top sheet, 7 subcircuits | 4 s |
 
 `scripts/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
 `~/logisim_evolution_workspace` are left alone. `scripts/probe.py` finds a component's pin
@@ -103,15 +109,16 @@ positions by asking Logisim, as described below.
   the same way. Make such flags one-cycle pulses.
 - Logisim warns "gated clock" for each register clocked from an input pin. That is
   harmless and happens for hand-drawn circuits too.
-- Logisim loads wires slowly, so the biggest designs (the CPUs) take a few minutes to export.
+- Logisim loads wires slowly. Big flat designs took minutes; with subcircuits each sheet
+  is small and repeated blocks are stored once, so the CPUs load in seconds.
 - Logisim's export needs unique component labels; v2l adds `_reg` when a register has the
   same name as a port.
 
 ## Limitations
 
 - Latches, `inout` ports and tri-states aren't supported.
-- Memories become registers plus muxes. Mapping `reg [..] mem [..]` to Logisim's RAM
-  would make big memories much smaller.
-- The design is flattened: submodules don't become Logisim subcircuits.
+- Memories become registers (not Logisim RAM), so a very large flat array is still big;
+  split it into blocks as in `homework/HW5/cpu.v`.
+- Memories with per-bit write enables are not supported.
 - Async reset to a nonzero value is done with XOR gates around a Register (Logisim's
   Register can only clear to 0).
