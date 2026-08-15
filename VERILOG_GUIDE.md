@@ -24,6 +24,24 @@ endmodule
 - A single giant module gives a single giant sheet, however well it's laid out.
 - Give instances and ports meaningful names; they appear on the boxes.
 
+### Pipelines and other designs with feedback
+
+- **Declare instances in data-flow order** (e.g. `pc_unit`, `imem`, `if_id`, `regfile`,
+  `decode`, `id_ex`, `execute`, `ex_mem`, `mem_stage`, `mem_wb`). The layout follows that
+  order; signals that go *backwards* in it (branch target, forwarding, write-back) are
+  drawn as named tunnels.
+- **Make pipeline registers their own modules** (`if_id`, `id_ex`, …) instead of one big
+  `always` block in the top module.
+- **List ports in the same order on connected blocks.** If `decode`'s outputs come in the
+  order `id_ex` takes them, and `id_ex`'s outputs in the order `execute` takes them, the
+  wires run straight across. Put feedback outputs (branch target, `rs`/`rt` for hazards)
+  last.
+- **Compute small glue inside the blocks**, e.g. let `mem_wb` output `write = valid &&
+  reg_write` rather than writing `.we(wb_valid && wb_reg_write)` in the top module; every
+  such expression is a loose gate on the top sheet.
+- **Control signals that go everywhere** (stall, flush, run…) become tunnels automatically
+  when a 1-bit signal feeds 3+ blocks; mark others with `(* tunnel *) wire stall;`.
+
 ## 2. Registers: name them and keep them narrow
 
 ```verilog
