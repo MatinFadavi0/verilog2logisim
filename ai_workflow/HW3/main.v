@@ -78,62 +78,81 @@ module clz(input [31:0] x, output [5:0] n);
   assign n = x == 0 ? 6'd32 : {1'b0, z16, z8, z4, z2, z1};
 endmodule
 
-// ---- Shifts and rotate (64-bit result: SLL and SRA fill res_high) ----
-module shifter(input [1:0] kind, input [31:0] a, input [4:0] sh, output reg [63:0] y);
-  always @*
-    case (kind)
-      0: y = {32'd0, a} << sh;                                   // SLL
-      1: y = {32'd0, a >> sh};                                   // SRL
-      2: y = $signed({{32{a[31]}}, a}) >>> sh;                   // SRA
-      3: y = {32'd0, (a >> sh) | (a << (6'd32 - {1'b0, sh}))};   // ROTR
-    endcase
+// ---- All four shifts of a by b[4:0] (64-bit: SLL and SRA fill the high word) ----
+module shifter(input [31:0] a, input [4:0] sh,
+               output [63:0] sll, output [63:0] srl, output [63:0] sra, output [63:0] rotr);
+  assign sll = {32'd0, a} << sh;
+  assign srl = {32'd0, a >> sh};
+  assign sra = $signed({{32{a[31]}}, a}) >>> sh;
+  assign rotr = {32'd0, (a >> sh) | (a << (6'd32 - {1'b0, sh}))};
+endmodule
+
+// ---- Control: start MUL/DIV when a new operation or new operands arrive,
+//      and done (1 for combinational operations) ----
+module control(input clk, input rst, input [31:0] a, input [31:0] b, input [3:0] aluop,
+               input mul_done, input div_done,
+               output start_mul, output start_div, output done);
+  reg [31:0] last_a, last_b;
+  reg [3:0] last_op;
+  always @(posedge clk) begin
+    last_a <= a;
+    last_b <= b;
+    last_op <= rst ? 4'd15 : aluop;
+  end
+  wire fresh = a != last_a || b != last_b || aluop != last_op;
+  wire is_mul = aluop == 2, is_div = aluop == 3;
+  assign start_mul = is_mul && fresh;
+  assign start_div = is_div && fresh;
+
+  reg finished;
+  always @(posedge clk)
+    if (start_mul || start_div) finished <= 0;
+    else if (mul_done || div_done) finished <= 1;
+  assign done = is_mul || is_div ? finished : 1'b1;
 endmodule
 
 module main(input [31:0] a, input [31:0] b, input [3:0] aluop,
             input output_inverted, input output_inc, input clk, input rst,
             output [31:0] res_low, output [31:0] res_high, output done);
-  localparam ADD = 0, SUB = 1, MUL = 2, DIV = 3, AND = 4, OR = 5, XOR = 6,
-             CLO = 7, CLZ = 8, SLL = 9, SRL = 10, SRA = 11, ROTR = 12;
+  // ---- control ----
+  wire start_mul, start_div, mul_done, div_done;
+  control ctl(.clk(clk), .rst(rst), .a(a), .b(b), .aluop(aluop),
+              .mul_done(mul_done), .div_done(div_done),
+              .start_mul(start_mul), .start_div(start_div), .done(done));
 
-  // Start a MUL/DIV in the first cycle its operation and operands appear.
-  reg [67:0] last;
-  always @(posedge clk) last <= rst ? 68'd0 : {a, b, aluop};
-  wire fresh = {a, b, aluop} != last;
-  wire start_mul = aluop == MUL && fresh;
-  wire start_div = aluop == DIV && fresh;
-
-  wire mul_done, div_done;
+  // ---- one unit per operation ----
   wire [31:0] mul_hi, mul_lo, quo, rem;
   multiplier mul(.clk(clk), .start(start_mul), .rst_n(!rst), .a(a), .b(b),
                  .done(mul_done), .res_hi(mul_hi), .res_lo(mul_lo));
   divider div(.clk(clk), .start(start_div), .dividend(a), .divisor(b),
               .done(div_done), .quotient(quo), .remainder(rem));
+  wire [5:0] ones, zeros;
+  clz clo_unit(.x(~a), .n(ones));
+  clz clz_unit(.x(a), .n(zeros));
+  wire [63:0] sll, srl, sra, rotr;
+  shifter shift(.a(a), .sh(b[4:0]), .sll(sll), .srl(srl), .sra(sra), .rotr(rotr));
 
-  wire [5:0] leading;
-  clz count(.x(aluop == CLO ? ~a : a), .n(leading));
-  wire [63:0] shifted;
-  shifter sh(.kind(aluop == SLL ? 2'd0 : aluop == SRL ? 2'd1 : aluop == SRA ? 2'd2 : 2'd3),
-             .a(a), .sh(b[4:0]), .y(shifted));
-
+  // ---- pick the result by aluop ----
   reg [63:0] r;
   always @*
     case (aluop)
-      ADD: r = {32'd0, a} + {32'd0, b};
-      SUB: r = {32'd0, a} - {32'd0, b};
-      MUL: r = {mul_hi, mul_lo};
-      DIV: r = {rem, quo};
-      AND: r = {32'd0, a & b};
-      OR:  r = {32'd0, a | b};
-      XOR: r = {32'd0, a ^ b};
-      CLO, CLZ: r = {58'd0, leading};
-      default: r = shifted;
+      0:  r = {32'd0, a} + {32'd0, b};      // ADD
+      1:  r = {32'd0, a} - {32'd0, b};      // SUB
+      2:  r = {mul_hi, mul_lo};             // MUL
+      3:  r = {rem, quo};                   // DIV
+      4:  r = {32'd0, a & b};               // AND
+      5:  r = {32'd0, a | b};               // OR
+      6:  r = {32'd0, a ^ b};               // XOR
+      7:  r = {58'd0, ones};                // CLO
+      8:  r = {58'd0, zeros};               // CLZ
+      9:  r = sll;                          // SLL
+      10: r = srl;                          // SRL
+      11: r = sra;                          // SRA
+      12: r = rotr;                         // ROTR
+      default: r = 64'd0;
     endcase
-  assign {res_high, res_low} = (output_inverted ? ~r : r) + {63'd0, output_inc};
 
-  // done: always 1 for combinational operations; MUL/DIV latch their unit's pulse.
-  reg finished;
-  always @(posedge clk)
-    if (rst || start_mul || start_div) finished <= 0;
-    else if (mul_done || div_done) finished <= 1;
-  assign done = (aluop == MUL || aluop == DIV) ? finished : 1'b1;
+  // ---- invert, then add output_inc ----
+  wire [63:0] r_inv = output_inverted ? ~r : r;
+  assign {res_high, res_low} = r_inv + {63'd0, output_inc};
 endmodule
