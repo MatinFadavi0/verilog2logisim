@@ -80,6 +80,7 @@ class Schematic:
         self.b = builder
         self.top = top
         self.ports = module["ports"]
+        self.netnames = module["netnames"]
         self.names = self._net_names(module["netnames"])
         for bit, name in getattr(builder, "names", {}).items():
             self.names.setdefault(bit, name)
@@ -286,6 +287,20 @@ class Schematic:
                 if (t.key in GLOBAL_PINS and node.seq) or \
                         (node.kind == "sub" and t.key.lower() in GLOBAL_PORT_NAMES):
                     self.globals.add(t.net)
+        # Broadcast control signals are drawn as tunnels too: wires marked
+        # (* tunnel *) in the Verilog, and 1-bit signals feeding 3+ subcircuits.
+        marked = set()
+        for name, n in self.netnames.items():
+            if "tunnel" in n.get("attributes", {}):
+                marked.update(b for b in n["bits"] if isinstance(b, int))
+        for net, sinks in self.sinks.items():
+            if net[0] != "bus" or net in self.globals:
+                continue
+            bits = self.buses[net[1]]
+            if any(b in marked for b in bits):
+                self.globals.add(net)
+            elif len(bits) == 1 and len({id(t.node) for t in sinks if t.node.kind == "sub"}) >= 3:
+                self.globals.add(net)
         for net in self.globals:
             # An unnamed global net (e.g. !rst feeding a subcircuit's rst_n)
             # takes the name of the subcircuit port it feeds.
@@ -369,8 +384,38 @@ class Schematic:
         # Loops can still pass through subcircuits (state lives inside them).
         # Drop the edges that close a loop; they are drawn like register
         # feedback, with tunnels.
+        # Walk the graph in source order (inputs first, then components in
+        # the order the Verilog declares them), so a loop is cut where the
+        # code itself goes backwards, e.g. a pipeline's forwarding paths.
+        # Splitters / extenders have no source line: they take the position of
+        # whatever feeds them (just after it).
+        ranks = {}
+
+        def comp_rank(n, depth=0):
+            if id(n) in ranks:
+                return ranks[id(n)]
+            if n.comp is not None:
+                r = getattr(n.comp, "rank", 0)
+            elif depth > 50:
+                r = 0
+            else:
+                srcs = [self.driver_term[t.net].node for t in n.ins
+                        if t.net is not None and t.net in self.driver_term]
+                r = max([comp_rank(d, depth + 1) for d in srcs if d.kind != "in"] + [0]) + 0.5
+            ranks[id(n)] = r
+            return r
+
+        def rank(n):
+            if n.kind == "in":
+                return (0, 0)
+            if n.kind == "out":
+                return (2, 0)
+            return (1, comp_rank(n))
+        for n in self.nodes:
+            succ[id(n)].sort(key=rank)
         state, back = {}, set()
-        for root in self.nodes:
+        # Start from the components (pins can't be on a loop), first-declared first.
+        for root in sorted(self.nodes, key=lambda n: (n.kind in ("in", "out"), rank(n))):
             if id(root) in state:
                 continue
             stack = [(root, iter(succ[id(root)]))]
@@ -423,6 +468,19 @@ class Schematic:
             if n.kind == "out" and (not self.top or n.ins[0].net is None
                                     or n.ins[0].net in self.globals):
                 n.layer = last
+        if self.top:
+            # Output pins placed next to their driver get a narrow column of
+            # their own, so they don't push the next column's blocks around.
+            pin_cols = sorted({n.layer for n in self.nodes if n.kind == "out" and n.layer < last})
+            if pin_cols:
+                def shift(l):
+                    return l + sum(1 for c in pin_cols if c < l)
+                for n in self.nodes:
+                    if n.kind == "out" and n.layer in pin_cols:
+                        n.layer = shift(n.layer) + 0  # its own column
+                    else:
+                        n.layer = shift(n.layer + 1) - 1 if n.layer in pin_cols else shift(n.layer)
+                last = max(n.layer for n in self.nodes)
         self.nlayers = last + 1
 
     def connect(self):
@@ -508,10 +566,12 @@ class Schematic:
                 col.sort(key=lambda n: (bary(n, fwd), n.order))
                 # Output pins keep their declaration order (it is also the
                 # order of the pins on this circuit's subcircuit box).
-                slots = [i for i, n in enumerate(col) if n.kind == "out"]
-                pins = sorted((col[i] for i in slots), key=lambda n: n.decl)
-                for i, n in zip(slots, pins):
-                    col[i] = n
+                # ...and stay together as one block where the first one landed.
+                pins = sorted((n for n in col if n.kind == "out"), key=lambda n: n.decl)
+                if pins:
+                    first = next(i for i, n in enumerate(col) if n.kind == "out")
+                    rest = [n for n in col if n.kind != "out"]
+                    col[:] = rest[:first] + pins + rest[first:]
                 for i, n in enumerate(col):
                     n.order = i
 
