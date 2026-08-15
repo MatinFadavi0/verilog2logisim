@@ -1,4 +1,7 @@
 build/
+local/
 __pycache__/
+*.egg-info/
+*.jar
 abc.history
 *.circ.tmp

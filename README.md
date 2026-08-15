@@ -1,125 +1,117 @@
 # verilog2logisim
 
-Synthesizes Verilog into a schematic (`.circ`) for **Logisim-evolution 3.9**.
+**Turn Verilog into readable [Logisim-evolution](https://github.com/logisim-evolution/logisim-evolution) schematics.**
 
-```
-Verilog ──yosys──▶ netlist (JSON) ──v2l.py──▶ .circ
-```
+`v2l` synthesizes a Verilog design with [Yosys](https://github.com/YosysHQ/yosys) and draws it
+as a Logisim-evolution 3.9 circuit (`.circ`), using Logisim's own multi-bit components,
+real wires and one subcircuit per Verilog module, roughly the way you'd draw it by hand.
 
-By default Yosys keeps word-level operators, and each one becomes a Logisim multi-bit
-component:
+![ALU: units feeding one aluop multiplexer, then invert and +inc](docs/images/alu.png)
 
-| Verilog | Logisim |
-|---|---|
-| `&` `\|` `^` `~` `~^` | AND / OR / XOR / NOT gates of the bus width |
-| `? :`, `case`, `if` | Multiplexer (case statements become mux trees) |
-| `+` `-` `*` unary `-` | Adder / Subtractor / Multiplier |
-| `==` `!=` `<` `<=` `>` `>=` | Comparator (signed or unsigned) |
-| `<<` `>>` `>>>` | barrel shifter built from Multiplexers |
-| `always @(posedge/negedge clk)` | Register with enable, falling trigger and async reset |
-| reduction / logical ops, `/` `%` | 1-bit gates |
+<sub>The [ALU example](examples/alu/alu.v): each operation's unit feeds one 16-input
+multiplexer selected by `aluop`. (Previews here are drawn by `tools/render.py`; open the
+`.circ` files in Logisim for the real thing.)</sub>
 
-With `--gates` everything is mapped down to 1-bit AND/OR/XOR/NOT/MUX gates and D flip-flops.
+## Features
 
-The schematic is laid out like a hand-drawn one (`layout.py`):
+- **Word-level components**: `+` becomes an Adder, `==` a Comparator, `case` one
+  Multiplexer, `always @(posedge clk)` a Register with enable and reset. With `--gates`
+  everything is mapped to 1-bit gates instead.
+- **Hierarchy**: every module becomes a subcircuit; a module used many times is defined
+  once.
+- **Memories**: `reg [31:0] R [0:31]` becomes Registers, a Decoder on the write address
+  and a Multiplexer per read port, like a hand-drawn register file.
+- **Readable layout**: left-to-right data flow, routed wires, named tunnels for clock,
+  reset, feedback and broadcast control signals; registers and instances carry their
+  Verilog names.
+- **Verified**: tools check a schematic by exporting it with Logisim's own HDL generator
+  and simulating that against the original Verilog.
 
-- components flow left to right in columns by logic depth, ordered to reduce crossings;
-- connections are **real wires**, routed through channels between the columns;
-- tunnels are used only for `clk`/reset and for register outputs that loop back to earlier
-  logic, and they carry the Verilog names (`r1`, `count`, ...);
-- registers are labelled with their Verilog names;
-- buses are split and joined with splitters right where it happens.
+## Install
 
-`python3 scripts/render.py x.circ` draws a quick PNG preview without opening Logisim.
+Needs Python 3.8+ and Yosys (`yosys` on the PATH).
 
-**Hierarchy:** every Verilog module becomes a Logisim subcircuit, drawn as a box in its
-parent, and a module used many times is defined once. Write the Verilog in blocks and the
-schematic comes out in blocks, e.g. the HW5 CPU is `imem`/`dmem` (each 8 × `bank64`, each
-8 × `bank8`), `regfile`, `decode`, `alu`. `--flat` merges everything into one sheet.
-
-**Arrays** (`reg [31:0] R [0:31]`) become one Register per word, a Decoder on the write
-address feeding the registers' enables, and one Multiplexer per read, like a hand-drawn
-register file. Sign/zero extension uses a Bit Extender.
-
-## Writing Verilog for a good schematic
-
-The schematic follows the Verilog's structure, so how the Verilog is written matters.
-[`VERILOG_GUIDE.md`](VERILOG_GUIDE.md) explains how to write it (modules, registers,
-arrays, which operators become which components, timing), and
-[`homework/`](homework/) applies it to every homework question.
-
-## Layout
-
-```
-v2l.py                 the converter
-homework/HW*/          per homework: question.md, main.v (written from it), main.circ
-examples/              small test designs (.v) + their schematics (.circ)
-scripts/               judging and testing tools (see below)
-build/                 scratch output: Logisim logs, simulations, --gates schematics (git-ignored)
+```sh
+git clone https://github.com/<you>/verilog2logisim.git
+cd verilog2logisim
+pip install .            # installs the `v2l` command (optional: python -m verilog2logisim works too)
 ```
 
 ## Usage
 
-Needs `yosys` and Python 3.
-
 ```sh
-python3 v2l.py examples/adder4.v                 # -> adder4.circ
-python3 v2l.py cpu.v alu.v -t cpu -o cpu.circ    # several files, explicit top
-python3 v2l.py --gates examples/counter.v        # 1-bit gates only
+v2l design.v                        # -> <top module>.circ
+v2l cpu.v alu.v -t cpu -o cpu.circ  # several files, explicit top module and output
+v2l --gates counter.v               # 1-bit gates and D flip-flops only
+v2l --flat cpu.v                    # one sheet instead of one subcircuit per module
 ```
 
-## Testing
+Then open the `.circ` in Logisim-evolution 3.9.
 
-Everything is checked against **Logisim's own Verilog export**: the same path the course
-judge uses (`logisim.jar -f file.circ main ALCHITRY_AU_IO`). So each check covers the
-converter, every pin position it assumes, and Logisim's HDL generator. Running it needs
-Java, `iverilog`, and the judge repo for `logisim.jar` (`JUDGE_DIR`, default
-`~/judge`).
+## Write the Verilog the way you'd draw it
+
+`v2l` draws exactly the structure of your Verilog. It doesn't redesign it. A design
+split into small modules with a clear data path gives a clean schematic; one giant module
+gives one giant sheet. **[docs/verilog-guide.md](docs/verilog-guide.md)** shows how to
+write Verilog that converts well: which construct becomes which component, how to
+structure ALUs, register files and pipelines, and timing details.
+
+## Examples
+
+All in [`examples/`](examples/), each with its Verilog and the generated `.circ`:
+
+| example | what it shows |
+|---|---|
+| [`basics/`](examples/basics/) | small designs: adders, counters, every operator, registers, memories, ROMs, hierarchy, >64-bit buses |
+| [`add_sub`](examples/add_sub/) | 32-bit add/subtract: an XOR and one Adder using its carry pins |
+| [`shift_xor_sequence`](examples/shift_xor_sequence/) | a small control step counter driving a datapath |
+| [`csa_multiplier`](examples/csa_multiplier/) | 16-cycle multiplier with carry-save adders |
+| [`alu`](examples/alu/) | ALU with sequential multiply/divide and one result multiplexer |
+| [`register_file`](examples/register_file/) | 32 × 32-bit register file |
+| [`scan_memory`](examples/scan_memory/) | 512-word memory with a serial load chain, built from nested banks |
+| [`mips_single_cycle`](examples/mips_single_cycle/) | single-cycle MIPS subset with a multi-cycle `div` |
+| [`mips_pipeline`](examples/mips_pipeline/) | 5-stage pipelined MIPS: forwarding, load-use stall, delay slots |
+
+![5-stage pipeline: pc_unit, imem, if_id, regfile, decode, id_ex, execute, ex_mem, mem_stage, mem_wb](docs/images/mips_pipeline.png)
+
+## Verifying a conversion
+
+The tools below export the generated `.circ` back to Verilog with **Logisim-evolution
+itself** and simulate it with Icarus Verilog, so they check the converter, the pin
+positions it relies on, and Logisim's HDL generator all at once. They need `iverilog`,
+Java, and the Logisim-evolution 3.9 jar
+([`logisim-evolution-3.9.0-all.jar`](https://github.com/logisim-evolution/logisim-evolution/releases/tag/v3.9.0)),
+given by `LOGISIM_JAR=/path/to/jar` or placed at `tools/logisim-evolution.jar`.
 
 ```sh
-scripts/test_examples.sh            # every example, word + gate mode, vs. iverilog on the source
-scripts/judge_all.sh                # every homework design vs. the course testbenches
-scripts/judge_all.sh --gates        # same in gate mode
-scripts/judge.sh some.circ tb.v     # grade any .circ (or .v) with a testbench
-python3 scripts/check.py x.v x.circ # random-stimulus check of one conversion
+python3 tools/check.py design.v design.circ   # same random stimulus on both, compare outputs
+tools/judge.sh design.v testbench.v           # run your testbench on the Verilog, then on the schematic
+tests/run_examples.sh                         # convert and check every example
+python3 tools/render.py design.circ           # PNG preview without opening Logisim
 ```
 
-Each `homework/HW*/` folder has the question (`question.md`), Verilog written from it
-(`main.v`) and the generated schematic (`main.circ`); grading rewrites the schematic, so
-it is always the one that was graded. See [`homework/README.md`](homework/README.md) for
-the per-homework results; all of them get `ACCEPTED`, the CPUs in a few seconds each.
+`tools/judge.sh` expects the testbench to instantiate the top module as `main` (the
+exported top circuit is always called `main`). `tools/probe.py` finds a Logisim
+component's pin positions by exporting a probe circuit; that's how all the pin geometry
+in the converter was verified.
 
-`scripts/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
-`~/logisim_evolution_workspace` are left alone. `scripts/probe.py` finds a component's pin
-positions by asking Logisim, as described below.
+## How it works
 
-## Things learned from the judge
-
-- **Logisim 3.9 exports some components incorrectly.** The judge grades the exported
-  Verilog, not Logisim's own simulation, so these matter:
-  - The Shifter's exported stage 0 tests `shiftAmount == 0` instead of `shiftAmount[0]`
-    (and arithmetic shifts fill with the wrong bit). v2l builds shifters from muxes instead.
-  - The Subtractor's `borrowOut` is exported inverted. A Subtractor without the borrow
-    pins is fine; v2l chains Adders (`a + ~b + 1`) for subtraction wider than 64 bits.
-- Logisim buses are at most 64 bits. Wider internal signals are split. Adders chain their
-  carries, comparators cascade, gates, muxes and registers are cut into pieces. Ports
-  wider than 64 bits are an error.
-- Exported flip-flops update one delta cycle after the clock edge. A testbench that changes
-  an input and reads an output in the same time step as an edge sees "before the edge"
-  values (e.g. a `done` flag that stays high reads as stale). Your own circuits behave
-  the same way. Make such flags one-cycle pulses.
-- Logisim warns "gated clock" for each register clocked from an input pin. That is
-  harmless and happens for hand-drawn circuits too.
-- Logisim loads wires slowly. Big flat designs took minutes; with subcircuits each sheet
-  is small and repeated blocks are stored once, so the CPUs load in seconds.
-- Logisim's export needs unique component labels; v2l adds `_reg` when a register has the
-  same name as a port.
+See **[docs/how-it-works.md](docs/how-it-works.md)** for the synthesis flow, the component
+mapping and the layout algorithm, and **[docs/logisim-notes.md](docs/logisim-notes.md)**
+for Logisim quirks found along the way (including two bugs in Logisim 3.9's Verilog
+export that the converter works around).
 
 ## Limitations
 
-- Latches, `inout` ports and tri-states aren't supported.
-- Memories become registers (not Logisim RAM), so a very large flat array is still big;
-  split it into blocks as in `homework/HW5/main.v`.
-- Memories with per-bit write enables are not supported.
-- Async reset to a nonzero value is done with XOR gates around a Register (Logisim's
-  Register can only clear to 0).
+- Targets Logisim-evolution **3.9**; other versions may place pins differently.
+- Not supported: latches, `inout` ports, tri-states, memories with per-bit write enables,
+  ports wider than 64 bits (Logisim's limit; wider *internal* signals are fine).
+- Memories become registers, not Logisim RAM, so very large flat arrays are big; build
+  them from banks as in `examples/scan_memory`.
+- The layout is automatic: clean for small and medium sheets, but a dense top level is
+  still busier than a hand-placed one.
+
+## License
+
+[MIT](LICENSE)
