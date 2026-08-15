@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape
 
 MAX_SPAN = 10 ** 6  # forward connections are always wires
 GAP = 40       # vertical space between nodes in a column
+PINLIKE = ("in", "out", "tin", "tout")  # stacked tightly (20 px pitch, like a subcircuit box)
 CONST = ("0", "1", "x", "z")
 
 # Pin placement per component kind: which side a pin leaves from and, for
@@ -30,6 +31,7 @@ SIDE = {("mux", "S"): ("B", 30), ("arith", "CIN"): ("T", -30), ("arith", "COUT")
 # the rows used by top/bottom pins.
 EXTENT = {"gate": (-50, 0, -30, 30), "xor": (-60, 0, -30, 30), "not": (-30, 0, -10, 10),
           "mux": (-30, 0, -20, 30), "arith": (-40, 0, -30, 30), "cmp": (-40, 0, -20, 20),
+          "ext": (-40, 0, -20, 20),
           "reg": (0, 60, -20, 100), "dff": (-10, 50, -20, 70)}
 GLOBAL_PINS = ("CLK", "RST", "SET")
 # Subcircuit ports that get tunnels like clock and reset do.
@@ -74,10 +76,13 @@ class Node:
 
 
 class Schematic:
-    def __init__(self, module, builder):
+    def __init__(self, module, builder, top=True):
         self.b = builder
+        self.top = top
         self.ports = module["ports"]
         self.names = self._net_names(module["netnames"])
+        for bit, name in getattr(builder, "names", {}).items():
+            self.names.setdefault(bit, name)
         self.nodes = []
         self.items = []
         self.used = set()
@@ -182,6 +187,8 @@ class Schematic:
     def bind(self, term, bits):
         """Point an input term at the net carrying `bits`."""
         bits = [self.resolve(b) for b in bits]
+        if self.bind_extension(term, bits):
+            return
         rs = self.runs(bits)
         if len(rs) == 1 and rs[0][0] == "const":
             term.const = rs[0][1]
@@ -193,6 +200,34 @@ class Schematic:
             self.merges.setdefault(key, rs)
             term.net = key
         self.sinks[term.net].append(term)
+
+    def bind_extension(self, term, bits):
+        """Sign or zero extension ({{16{x[15]}}, x}, {8'b0, x}) becomes a
+        Bit Extender instead of a splitter with one wire per copied bit."""
+        top = bits[-1]
+        j = len(bits) - 1
+        while j > 0 and bits[j - 1] == top:
+            j -= 1
+        if top == "0":
+            base, kind = bits[:j], "zero"
+        else:
+            base, kind = bits[:j + 1], "sign"
+        copies = len(bits) - len(base)
+        if copies < 2 or len(base) < 2 or (kind == "sign" and not isinstance(top, int)) \
+                or all(b in CONST for b in base):
+            return False
+        key = ("ext", tuple(bits))
+        if key not in self.driver_term:
+            node = Node("ext", EXTENT["ext"])
+            node.attrs = {"in_width": len(base), "out_width": len(bits), "type": kind}
+            self.nodes.append(node)
+            out = node.term("Y", 0, 0, True)
+            out.net = key
+            self.driver_term[key] = out
+            self.bind(node.term("A", -40, 0, False), base)
+        term.net = key
+        self.sinks[key].append(term)
+        return True
 
     def build(self):
         b = self.b
@@ -208,15 +243,16 @@ class Schematic:
             kind = "xor" if c.name == "XOR Gate" else c.kind
             node = Node(kind, getattr(c, "extent", None) or EXTENT[kind], c)
             for key, (off, bits, out) in c.pins.items():
-                side, row = SIDE.get((c.kind, key), (None, None))
+                side, row = getattr(c, "sides", {}).get(key) or SIDE.get((c.kind, key), (None, None))
                 t = node.term(key, off[0], off[1], out, side, row)
                 if out:
                     self.define_bus(t, bits)
                 else:
                     pending.append((t, bits))
             self.nodes.append(node)
-        for n, p in outs:
+        for k, (n, p) in enumerate(outs):
             node = Node("out", (0, 30 + text_w(n), -10, 10))
+            node.decl = k
             node.attrs = {"label": n, "width": len(p["bits"])}
             pending.append((node.term("A", 0, 0, False), p["bits"]))
             self.nodes.append(node)
@@ -362,14 +398,23 @@ class Schematic:
                 n.layer = max(n.layer, 1)
             for s in succ[id(n)]:
                 s.layer = max(s.layer, n.layer + 1)
+        # At the top level, output pins go right next to whatever drives
+        # them. In a subcircuit they stay together in the last column, in
+        # declaration order, so its box lists the pins in that order.
+        for n in self.nodes if self.top else []:
+            if n.kind == "out":
+                t = n.ins[0]
+                if t.net is not None and t.net not in self.globals:
+                    n.layer = self.driver_term[t.net].node.layer + 1
         # Pull combinational nodes right, next to their consumers.
         for n in reversed(order):
             if n.kind in ("in", "out") or n.seq or not succ[id(n)]:
                 continue
             n.layer = max(n.layer, min(s.layer for s in succ[id(n)]) - 1)
-        last = max([n.layer for n in self.nodes if n.kind != "out"] + [0]) + 1
+        last = max([n.layer for n in self.nodes] + [0])
         for n in self.nodes:
-            if n.kind == "out":
+            if n.kind == "out" and (not self.top or n.ins[0].net is None
+                                    or n.ins[0].net in self.globals):
                 n.layer = last
         self.nlayers = last + 1
 
@@ -422,6 +467,8 @@ class Schematic:
 
     # --- ordering and rows ---------------------------------------------------
     def columns(self):
+        # connect() may add a tunnel one column past the last node
+        self.nlayers = max(n.layer for n in self.nodes) + 1 if self.nodes else 1
         cols = [[] for _ in range(self.nlayers)]
         for n in self.nodes:
             cols[n.layer].append(n)
@@ -449,9 +496,15 @@ class Schematic:
             seq = range(1, len(cols)) if fwd else range(len(cols) - 2, -1, -1)
             for li in seq:
                 col = cols[li]
-                if col and col[0].kind in ("in", "out"):
-                    continue  # ports keep their declaration order
+                if li == 0:
+                    continue  # input pins keep their declaration order
                 col.sort(key=lambda n: (bary(n, fwd), n.order))
+                # Output pins keep their declaration order (it is also the
+                # order of the pins on this circuit's subcircuit box).
+                slots = [i for i, n in enumerate(col) if n.kind == "out"]
+                pins = sorted((col[i] for i in slots), key=lambda n: n.decl)
+                for i, n in zip(slots, pins):
+                    col[i] = n
                 for i, n in enumerate(col):
                     n.order = i
 
@@ -514,7 +567,8 @@ class Schematic:
                 col = cols[li]
                 if not col:
                     continue
-                gaps = [a.ymax - b.ymin + GAP for a, b in zip(col, col[1:])]
+                gaps = [a.ymax - b.ymin + (0 if a.kind in PINLIKE and b.kind in PINLIKE else GAP)
+                        for a, b in zip(col, col[1:])]
                 ps = self.pav([target(n, fwd) for n in col], gaps)
                 for n, p in zip(col, ps):
                     n.oy = p
@@ -735,7 +789,7 @@ class Schematic:
             return len(self.buses[net[1]])
         if net[0] == "slice":
             return net[3] - net[2] + 1
-        return len(net[1])
+        return len(net[1])  # merge / ext: the bits themselves
 
     def term_width(self, t):
         if t.const is not None:
@@ -750,6 +804,8 @@ class Schematic:
             self.comp(0, "Pin", loc, appearance="classic", facing="west", output="true", **n.attrs)
         elif n.kind in ("slice", "merge"):
             self.comp(0, "Splitter", loc, **n.attrs)
+        elif n.kind == "ext":
+            self.comp(0, "Bit Extender", loc, **n.attrs)
         elif n.kind == "tin":
             self.comp(0, "Tunnel", loc, facing="west", width=self.net_width(n.ins[0].net), **n.attrs)
         elif n.kind == "tout":
