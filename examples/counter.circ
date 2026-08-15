@@ -115,14 +115,14 @@
     </comp>
     <wire from="(550,200)" to="(550,210)"/>
     <wire from="(550,210)" to="(500,210)"/>
-    <comp lib="0" loc="(790,70)" name="Pin">
+    <comp lib="0" loc="(790,110)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="west"/>
       <a name="output" val="true"/>
       <a name="label" val="q"/>
       <a name="width" val="4"/>
     </comp>
-    <wire from="(770,70)" to="(790,70)"/>
+    <wire from="(770,110)" to="(790,110)"/>
     <comp lib="0" loc="(814,130)" name="Tunnel">
       <a name="facing" val="west"/>
       <a name="width" val="4"/>
@@ -170,8 +170,8 @@
     <wire from="(580,150)" to="(610,150)"/>
     <wire from="(580,90)" to="(580,150)"/>
     <wire from="(730,130)" to="(740,130)"/>
-    <wire from="(740,70)" to="(770,70)"/>
+    <wire from="(740,110)" to="(770,110)"/>
     <wire from="(740,130)" to="(770,130)"/>
-    <wire from="(740,70)" to="(740,130)"/>
+    <wire from="(740,110)" to="(740,130)"/>
   </circuit>
 </project>
