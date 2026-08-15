@@ -41,18 +41,19 @@ schematic comes out in blocks, e.g. the HW5 CPU is `imem`/`dmem` (each 8 × `ban
 address feeding the registers' enables, and one Multiplexer per read, like a hand-drawn
 register file. Sign/zero extension uses a Bit Extender.
 
-## Writing the Verilog with an AI
+## Writing Verilog for a good schematic
 
 The schematic follows the Verilog's structure, so how the Verilog is written matters.
-[`PROMPT.md`](PROMPT.md) has a prompt to give an AI together with the question, and
-[`ai_workflow/`](ai_workflow/) tests that workflow on the homework questions.
+[`VERILOG_GUIDE.md`](VERILOG_GUIDE.md) explains how to write it (modules, registers,
+arrays, which operators become which components, timing), and
+[`ai_workflow/`](ai_workflow/) applies it to every homework question.
 
 ## Layout
 
 ```
 v2l.py                 the converter
 homework/HW1..HW7/     reference design per homework (.v) + its schematic (.circ)
-ai_workflow/           question -> AI-style Verilog (PROMPT.md) -> schematic, per homework
+ai_workflow/           question -> Verilog written per VERILOG_GUIDE.md -> schematic, per homework
 examples/              small test designs (.v) + their schematics (.circ)
 scripts/               judging and testing tools (see below)
 build/                 scratch output: Logisim logs, simulations, --gates schematics (git-ignored)

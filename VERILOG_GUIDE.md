@@ -1,0 +1,125 @@
+# Writing Verilog that becomes a good Logisim schematic
+
+v2l draws exactly the circuit your Verilog describes. It doesn't restructure or simplify
+the design, so **the schematic is only as clear as the Verilog**. Write the code the way
+you would draw the circuit, and the schematic comes out that way.
+
+## 1. Split the design into modules: each module becomes a subcircuit
+
+Every module is drawn as its own Logisim subcircuit (a box with its ports), and a module
+used several times is defined once.
+
+```verilog
+// Good: the top level reads like a block diagram.
+module main(...);
+  regfile rf(...);
+  alu     alu(...);
+  control ctl(...);
+endmodule
+```
+
+- One module per hardware block: register file, ALU, control, memory bank, divider…
+- Build big things from small repeated blocks. The CPUs here use `bank8` → `bank64` →
+  `mem512`: each sheet is small and Logisim stores `bank8` once.
+- A single giant module gives a single giant sheet, however well it's laid out.
+- Give instances and ports meaningful names; they appear on the boxes.
+
+## 2. Registers: name them and keep them narrow
+
+```verilog
+reg [4:0] count;                       // 5 bits, not 32 or 64
+always @(posedge clk)
+  if (start) count <= 16;
+  else if (count != 0) count <= count - 1;
+```
+
+- Each `reg` assigned in `always @(posedge clk)` becomes one Logisim **Register** labelled
+  with its name. `if (...) x <= ...` with no `else` uses the register's **enable** pin.
+- Use the smallest width that works. A 64-bit counter that counts to 16 draws 64-bit
+  adders and comparators.
+- Async reset (`always @(posedge clk or posedge rst)`) uses the Register's reset pin.
+  Synchronous reset (`if (rst) x <= 0;`) becomes a multiplexer in front of the register.
+
+## 3. Write the algorithm the question asks for
+
+v2l maps each operator to one Logisim component:
+
+| Verilog | Logisim |
+|---|---|
+| `a + b`, `{cout, s} = a + b + cin` | one Adder (with carry-in/out pins) |
+| `a - b`, `-a` | Subtractor |
+| `a * b` | Multiplier |
+| `==`, `!=`, `<`, `>=`, `|x` (any bit set) | Comparator |
+| `&`, `|`, `^`, `~` on buses | one gate of the bus width |
+| `c ? a : b`, `if/else` | Multiplexer |
+| `x << n`, `x >> n` | a stack of multiplexers |
+| `{{16{x[15]}}, x}` | Bit Extender |
+| `m[addr]` on an array | Decoder + Registers + Multiplexer (see 5) |
+
+So if the question says "carry-save adder" or "16 cycles", write those explicitly: a
+`csa` module, a counter, and shift registers. A bare `a * b` becomes one Multiplier block,
+and `/` or `%` becomes a huge pile of gates. Write a sequential divider instead.
+
+## 4. Prefer word-level code over bit-level code
+
+```verilog
+// Good: one 32-bit XOR gate and one adder.
+wire [31:0] b_in = b ^ {32{sub}};
+assign {cout, s} = a + b_in + sub;
+
+// Bad: 32 separate gates and a long carry chain.
+for (i = 0; i < 32; i = i + 1) ...
+```
+
+- Avoid `for` loops over single bits, and `casez` tables that pick bits one by one.
+- A `for` loop over the **words** of an array is fine (reset loops, shift registers).
+- `case` statements become multiplexers; keep them over small selectors.
+
+## 5. Use arrays for register files and memories
+
+```verilog
+reg [31:0] R [1:31];
+always @(posedge clk)
+  if (we && wa != 0) R[wa] <= wd;
+assign a = (ra == 0) ? 32'd0 : R[ra];
+```
+
+This becomes what you'd draw by hand: one Register per word, a **Decoder** on the write
+address driving the registers' enables, and one wide **Multiplexer** per read port. Each
+word is labelled (`R_5`) and its value travels through a tunnel named `R[5]`.
+
+## 6. Ports and pins
+
+- Port names and widths become the Logisim pins. Match the testbench exactly. Questions
+  and testbenches sometimes disagree (e.g. `res_low` vs `res_lo`).
+- At most 64 bits per port (Logisim's limit). Wider signals inside a module are fine.
+- Inside a module, ports keep the order you declare them, top to bottom on its box, so
+  declare them in a sensible order (inputs first, related signals together).
+
+## 7. Timing that survives the conversion
+
+In the exported circuit, Logisim's flip-flops update a moment *after* the clock edge, and
+its registers start out undefined until written.
+- Make flags like `done` a **one-cycle pulse**, or let them change only on the clock edge
+  after the inputs change. A testbench that reads a flag in the same time step as an edge
+  sees the old value.
+- If the testbench samples outputs exactly at a clock edge (e.g. `@(posedge clk); #0`),
+  the result has to be ready one edge earlier than a naive step list suggests.
+- Give every register a defined value through reset or `load` before it's needed.
+
+## 8. Don'ts
+
+No `initial` blocks, delays (`#5`), `$display`, latches (`always @*` that doesn't assign
+on every path), tri-states (`1'bz`), `inout` ports, or per-bit write enables on arrays.
+
+## Checking
+
+```sh
+scripts/judge.sh design.v tb.v     # simulate the Verilog, convert, grade the .circ
+python3 scripts/check.py design.v design.circ   # random-input check without a testbench
+python3 scripts/render.py design.circ           # PNG preview of the schematic
+```
+
+`judge.sh` prints the result for your Verilog first (`reference`), then for the generated
+schematic (`converted`). If the first fails, the Verilog is wrong; if only the second fails,
+see section 7.
