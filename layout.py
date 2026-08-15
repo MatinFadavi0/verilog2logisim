@@ -213,7 +213,8 @@ class Schematic:
         else:
             base, kind = bits[:j + 1], "sign"
         copies = len(bits) - len(base)
-        if copies < 2 or len(base) < 2 or (kind == "sign" and not isinstance(top, int)) \
+        if copies < 2 or len(base) < (1 if kind == "sign" else 2) \
+                or (kind == "sign" and not isinstance(top, int)) \
                 or all(b in CONST for b in base):
             return False
         key = ("ext", tuple(bits))

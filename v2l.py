@@ -254,6 +254,10 @@ class Builder:
                 self.gate(t[1:].upper(), a, self.ext(g("B"), w, b_signed), g("Y"))
         elif t == "$mux":
             self.mux(g("S"), g("A"), g("B"), g("Y"))
+        elif t == "$add" and name in getattr(self, "carry_in", {}):
+            first, bit_c = self.carry_in[name]
+            self.arith("$add", first["connections"]["A"], first["connections"]["B"], g("Y"),
+                       False, cin=bit_c)
         elif t in ("$add", "$sub", "$mul", "$neg"):
             self.arith(t, g("A"), g("B"), g("Y"), a_signed and b_signed if t != "$neg" else a_signed)
         elif t in ("$eq", "$ne", "$eqx", "$nex", "$lt", "$le", "$gt", "$ge"):
@@ -283,7 +287,7 @@ class Builder:
             raise ConversionError(f"unsupported cell '{t}' ({name}); "
                                   "latches and this kind of logic are not supported yet")
 
-    def arith(self, t, a, b, y, signed):
+    def arith(self, t, a, b, y, signed, cin=None):
         w = len(y)
         if t == "$neg":
             a, b, t = ["0"] * w, a, "$sub"
@@ -291,7 +295,18 @@ class Builder:
         name = {"$add": "Adder", "$sub": "Subtractor", "$mul": "Multiplier"}[t]
         if t == "$mul" and w > MAX_W:
             raise ConversionError(f"multiplier wider than {MAX_W} bits is not supported")
-        carry = None
+        carry = [cin] if cin is not None else None
+        if t == "$add" and 2 <= w <= MAX_W + 1 and a[-1] == "0" and b[-1] == "0":
+            # {cout, s} = a + b (+ cin): one adder of the operands' width,
+            # with the top bit taken from its carry-out pin.
+            c = Comp(3, "Adder", "arith", {"width": w - 1})
+            c.pin("A", ARITH_PINS["A"], a[:-1]).pin("B", ARITH_PINS["B"], b[:-1])
+            c.pin("Y", (0, 0), y[:-1], out=True)
+            c.pin("COUT", ARITH_PINS["COUT"], y[-1:], out=True)
+            if carry:
+                c.pin("CIN", ARITH_PINS["CIN"], carry)
+            self.add(c)
+            return
         if t == "$sub" and w > MAX_W:
             # Chained subtractors need borrowOut, which Logisim 3.9 exports
             # inverted; compute a + ~b + 1 with adders instead.
@@ -307,6 +322,41 @@ class Builder:
                 carry = self.fresh(1)
                 c.pin("COUT", ARITH_PINS["COUT"], carry, out=True)
             self.add(c)
+
+    def fuse_carry_in(self, cells):
+        """Find x = a + b; y = x + c (c one bit) where x is used nowhere else,
+        so both become a single Adder with c on its carry-in pin. Returns the
+        names of the absorbed first additions."""
+        uses = {}
+        for c in cells.values():
+            for port, bits in c["connections"].items():
+                if c.get("port_directions", {}).get(port) == "input":
+                    for b in bits:
+                        uses[b] = uses.get(b, 0) + 1
+        for p in self.module["ports"].values():
+            if p["direction"] == "output":
+                for b in p["bits"]:
+                    uses[b] = uses.get(b, 0) + 1
+        made_by = {}
+        for name, c in cells.items():
+            if c["type"] == "$add" and not pval(c.get("parameters", {}), "A_SIGNED"):
+                made_by[tuple(c["connections"]["Y"])] = name
+        absorbed = {}
+        for name, c in cells.items():
+            if c["type"] != "$add" or pval(c.get("parameters", {}), "A_SIGNED"):
+                continue
+            conn = c["connections"]
+            for x, other in ((conn["A"], conn["B"]), (conn["B"], conn["A"])):
+                first = made_by.get(tuple(x))
+                if first is None or first == name or first in absorbed:
+                    continue
+                bit_c, rest = other[0], other[1:]
+                if any(b != "0" for b in rest) or any(uses.get(b, 0) != 1 for b in x):
+                    continue
+                absorbed[first] = (name, bit_c)
+                break
+        self.carry_in = {second: (cells[first], bit_c) for first, (second, bit_c) in absorbed.items()}
+        return set(absorbed)
 
     def compare(self, t, a, b, y, signed):
         w = max(len(a), len(b))
@@ -718,8 +768,10 @@ def convert(netlist, top):
     subs, circuits, comps = {}, [], {}
     for m in order:  # children first, so their port order is known
         b = Builder(mods[m], subs)
+        skip = b.fuse_carry_in(mods[m]["cells"])
         for name, c in mods[m]["cells"].items():
-            b.cell(name, c)
+            if name not in skip:
+                b.cell(name, c)
         sch = layout.Schematic(mods[m], b, top=(m == top))
         circuits.append(sch.render(names[m], CIRCUIT_HEADER))
         subs[m] = SubInfo(names[m], sch.inputs, sch.outputs)
