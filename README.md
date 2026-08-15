@@ -46,14 +46,13 @@ register file. Sign/zero extension uses a Bit Extender.
 The schematic follows the Verilog's structure, so how the Verilog is written matters.
 [`VERILOG_GUIDE.md`](VERILOG_GUIDE.md) explains how to write it (modules, registers,
 arrays, which operators become which components, timing), and
-[`ai_workflow/`](ai_workflow/) applies it to every homework question.
+[`homework/`](homework/) applies it to every homework question.
 
 ## Layout
 
 ```
 v2l.py                 the converter
-homework/HW1..HW7/     reference design per homework (.v) + its schematic (.circ)
-ai_workflow/           question -> Verilog written per VERILOG_GUIDE.md -> schematic, per homework
+homework/HW*/          per homework: question.md, main.v (written from it), main.circ
 examples/              small test designs (.v) + their schematics (.circ)
 scripts/               judging and testing tools (see below)
 build/                 scratch output: Logisim logs, simulations, --gates schematics (git-ignored)
@@ -85,16 +84,10 @@ scripts/judge.sh some.circ tb.v     # grade any .circ (or .v) with a testbench
 python3 scripts/check.py x.v x.circ # random-stimulus check of one conversion
 ```
 
-Grading a `.v` (re)writes its schematic next to it, so `homework/HW*/` always holds the
-`.circ` that was graded. All of them get `ACCEPTED`:
-
-| design | components (word mode) | judge time |
-|---|---|---|
-| HW1 32-bit add/sub | 5 | 1 s |
-| HW2 shift/xor sequence, CSA multiplier, divider | 25 / 46 / 91 | 1 s each |
-| HW3 ALU with iterative mul/div | 369 | 3 s |
-| HW4 register file / 512-word scan-chain memory (3 nested subcircuits) | ~100 / 1 instance | 1 s / 3 s |
-| HW5 single-cycle MIPS / HW7 delay-slot MIPS + div | 25 on the top sheet, 7 subcircuits | 4 s |
+Each `homework/HW*/` folder has the question (`question.md`), Verilog written from it
+(`main.v`) and the generated schematic (`main.circ`); grading rewrites the schematic, so
+it is always the one that was graded. See [`homework/README.md`](homework/README.md) for
+the per-homework results; all of them get `ACCEPTED`, the CPUs in a few seconds each.
 
 `scripts/export.sh` runs Logisim with a private `user.home`, so your Logisim settings and
 `~/logisim_evolution_workspace` are left alone. `scripts/probe.py` finds a component's pin
@@ -126,7 +119,7 @@ positions by asking Logisim, as described below.
 
 - Latches, `inout` ports and tri-states aren't supported.
 - Memories become registers (not Logisim RAM), so a very large flat array is still big;
-  split it into blocks as in `homework/HW5/cpu.v`.
+  split it into blocks as in `homework/HW5/main.v`.
 - Memories with per-bit write enables are not supported.
 - Async reset to a nonzero value is done with XOR gates around a Register (Logisim's
   Register can only clear to 0).
