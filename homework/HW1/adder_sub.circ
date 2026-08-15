@@ -88,14 +88,14 @@
     <wire from="(690,190)" to="(710,190)"/>
     <wire from="(720,200)" to="(720,210)"/>
     <wire from="(720,210)" to="(690,210)"/>
-    <comp lib="0" loc="(900,110)" name="Pin">
+    <comp lib="0" loc="(900,150)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="west"/>
       <a name="output" val="true"/>
       <a name="label" val="s"/>
       <a name="width" val="32"/>
     </comp>
-    <wire from="(860,110)" to="(900,110)"/>
+    <wire from="(860,150)" to="(900,150)"/>
     <comp lib="0" loc="(880,170)" name="Pin">
       <a name="appearance" val="classic"/>
       <a name="facing" val="west"/>
@@ -331,7 +331,7 @@
     <wire from="(740,180)" to="(780,180)"/>
     <wire from="(820,170)" to="(860,170)"/>
     <wire from="(820,160)" to="(830,160)"/>
-    <wire from="(830,110)" to="(860,110)"/>
-    <wire from="(830,110)" to="(830,160)"/>
+    <wire from="(830,150)" to="(860,150)"/>
+    <wire from="(830,150)" to="(830,160)"/>
   </circuit>
 </project>
