@@ -1,11 +1,10 @@
-// HW7: 5-stage pipelined MIPS (IF, ID, EX, MEM, WB).
-// - Branches and jumps are resolved in ID and take effect after one delay slot.
-// - Operands are forwarded into ID from EX, MEM and WB; a load followed by an
-//   instruction that uses its result stalls one cycle.
-// - div occupies EX until the divider finishes; the stages before it wait and
-//   bubbles flow on to MEM.
-// - InstDone is 1 when an instruction finished write-back on the last edge.
-// Blocks reused from HW4/HW5: memory, regfile, alu, divider, control.
+// HW7: 5-stage pipelined MIPS, drawn as
+//   pc_unit -> imem -> if_id -> decode (+regfile) -> id_ex -> execute -> ex_mem -> mem_stage -> mem_wb
+// - Branches/jumps are resolved in decode and take effect after one delay slot.
+// - decode forwards operands from EX, MEM and WB; hazard stalls a load-use for
+//   one cycle and holds the front of the pipeline while div runs in execute.
+// - InstDone: an instruction finished write-back on the last edge.
+// Reused blocks: memory (HW4), regfile, alu, divider, control (HW5).
 
 // ---- HW4 Q2 memory: 512 words, serial (JTAG) chain jin -> word 0 ... 511 -> jout ----
 // 8 words on the serial chain: jin -> w[0] -> ... -> w[7] -> jout.
@@ -178,131 +177,251 @@ module forward(input [4:0] r, input [31:0] from_rf,
            : from_rf;
 endmodule
 
+// ================= IF =================
+module pc_unit(input clk, input rst, input run, input hold,
+               input taken, input [8:0] target, output reg [8:0] pc);
+  always @(posedge clk)
+    if (rst) pc <= 0;
+    else if (run && !hold) pc <= taken ? target : pc + 9'd1;
+endmodule
+
+module if_id(input clk, input rst, input run, input hold,
+             input [31:0] ir_in, input [8:0] pc_in,
+             output reg valid, output reg [31:0] ir, output reg [8:0] pc);
+  always @(posedge clk)
+    if (rst) begin valid <= 0; ir <= 0; end
+    else if (run && !hold) begin valid <= 1; ir <= ir_in; pc <= pc_in; end
+endmodule
+
+// ================= ID =================
+// Decode, operand forwarding and the branch/jump decision.
+module decode(input valid, input [31:0] ir, input [8:0] pc,
+              input [31:0] rf_a, input [31:0] rf_b,
+              input ex_w, input [4:0] ex_dst, input [31:0] ex_val,
+              input mem_w, input [4:0] mem_dst, input [31:0] mem_val,
+              input wb_w, input [4:0] wb_dst, input [31:0] wb_val,
+              output [3:0] alu_op, output alu_imm, output alu_shamt,
+              output reg_write, output mem_read, output mem_write,
+              output link, output div, output from_hi, output from_lo,
+              output [4:0] dst, output [4:0] sh, output [8:0] pc1,
+              output [31:0] a, output [31:0] b, output [31:0] imm,
+              output [4:0] rs, output [4:0] rt, output taken, output [8:0] target);
+  wire dst_rt, jump, jump_reg, branch_ne;
+  control ctl(.op(ir[31:26]), .fn(ir[5:0]), .alu_op(alu_op), .alu_imm(alu_imm),
+              .alu_shamt(alu_shamt), .reg_write(reg_write), .dst_rt(dst_rt), .link(link),
+              .mem_read(mem_read), .mem_write(mem_write), .jump(jump), .jump_reg(jump_reg),
+              .branch_ne(branch_ne), .div(div), .from_hi(from_hi), .from_lo(from_lo));
+  assign rs = ir[25:21];
+  assign rt = ir[20:16];
+  forward fa(.r(rs), .from_rf(rf_a), .ex_w(ex_w), .ex_dst(ex_dst), .ex_val(ex_val),
+             .mem_w(mem_w), .mem_dst(mem_dst), .mem_val(mem_val),
+             .wb_w(wb_w), .wb_dst(wb_dst), .wb_val(wb_val), .v(a));
+  forward fb(.r(rt), .from_rf(rf_b), .ex_w(ex_w), .ex_dst(ex_dst), .ex_val(ex_val),
+             .mem_w(mem_w), .mem_dst(mem_dst), .mem_val(mem_val),
+             .wb_w(wb_w), .wb_dst(wb_dst), .wb_val(wb_val), .v(b));
+  assign imm = {{16{ir[15]}}, ir[15:0]};
+  assign dst = link ? 5'd31 : dst_rt ? rt : ir[15:11];
+  assign sh = ir[10:6];
+  assign pc1 = pc + 9'd1;
+  assign taken = valid && (jump || jump_reg || (branch_ne && a != b));
+  assign target = jump_reg ? a[8:0] : jump ? ir[8:0] : pc1 + imm[8:0];
+endmodule
+
+// Stall a load-use for one cycle; hold the front while div runs.
+module hazard(input id_valid, input [4:0] rs, input [4:0] rt,
+              input ex_valid, input ex_mem_read, input [4:0] ex_dst, input div_wait,
+              output load_use, output hold_front);
+  assign load_use = id_valid && ex_valid && ex_mem_read && ex_dst != 0
+                    && (ex_dst == rs || ex_dst == rt);
+  assign hold_front = load_use || div_wait;
+endmodule
+
+module id_ex(input clk, input rst, input run, input hold, input bubble,
+             input valid_in, input [3:0] alu_op_in, input alu_imm_in, input alu_shamt_in,
+             input reg_write_in, input mem_read_in, input mem_write_in,
+             input link_in, input div_in, input from_hi_in, input from_lo_in,
+             input [4:0] dst_in, input [4:0] sh_in, input [8:0] pc1_in,
+             input [31:0] a_in, input [31:0] b_in, input [31:0] imm_in,
+             output reg valid, output reg [3:0] alu_op, output reg alu_imm, output reg alu_shamt,
+             output reg reg_write, output reg mem_read, output reg mem_write,
+             output reg link, output reg div, output reg from_hi, output reg from_lo,
+             output reg [4:0] dst, output reg [4:0] sh, output reg [8:0] pc1,
+             output reg [31:0] a, output reg [31:0] b, output reg [31:0] imm);
+  always @(posedge clk)
+    if (rst) valid <= 0;
+    else if (run && !hold) begin
+      valid <= valid_in && !bubble;
+      alu_op <= alu_op_in; alu_imm <= alu_imm_in; alu_shamt <= alu_shamt_in;
+      reg_write <= reg_write_in; mem_read <= mem_read_in; mem_write <= mem_write_in;
+      link <= link_in; div <= div_in; from_hi <= from_hi_in; from_lo <= from_lo_in;
+      dst <= dst_in; sh <= sh_in; pc1 <= pc1_in; a <= a_in; b <= b_in; imm <= imm_in;
+    end
+endmodule
+
+// ================= EX =================
+module execute(input clk, input rst, input run, input valid,
+               input [3:0] alu_op, input alu_imm, input alu_shamt,
+               input reg_write, input mem_read, input link, input div,
+               input from_hi, input from_lo, input [4:0] sh, input [8:0] pc1,
+               input [31:0] a, input [31:0] b, input [31:0] imm,
+               output [31:0] result, output [8:0] addr, output fwd_w, output div_wait);
+  wire [31:0] alu_y, hi, lo;
+  wire div_done;
+  reg busy;
+  alu alu(.op(alu_op), .a(alu_shamt ? b : a),
+          .b(alu_shamt ? {27'd0, sh} : alu_imm ? imm : b), .y(alu_y));
+  divider divu(.clk(clk), .start(valid && div && !busy && run), .dividend(a), .divisor(b),
+               .done(div_done), .quotient(lo), .remainder(hi));
+  always @(posedge clk)
+    if (rst) busy <= 0;
+    else if (run && valid && div && !busy) busy <= 1;
+    else if (div_done) busy <= 0;
+  assign div_wait = valid && div && !div_done;
+  assign result = link ? {23'd0, pc1} : from_hi ? hi : from_lo ? lo : alu_y;
+  assign addr = (a + imm) >> 2;
+  // A load's value only exists in MEM, so EX forwards everything else.
+  assign fwd_w = valid && reg_write && !mem_read;
+endmodule
+
+module ex_mem(input clk, input rst, input run, input bubble,
+              input valid_in, input reg_write_in, input mem_read_in, input mem_write_in,
+              input [4:0] dst_in, input [8:0] addr_in, input [31:0] result_in, input [31:0] store_in,
+              output reg valid, output reg reg_write, output reg mem_read, output reg mem_write,
+              output reg [4:0] dst, output reg [8:0] addr, output reg [31:0] result,
+              output reg [31:0] store, output fwd_w);
+  assign fwd_w = valid && reg_write;
+  always @(posedge clk)
+    if (rst) valid <= 0;
+    else if (run) begin
+      valid <= valid_in && !bubble;
+      reg_write <= reg_write_in; mem_read <= mem_read_in; mem_write <= mem_write_in;
+      dst <= dst_in; addr <= addr_in; result <= result_in; store <= store_in;
+    end
+endmodule
+
+// ================= MEM =================
+module mem_stage(input clk, input jen, input [31:0] jin, output [31:0] jout,
+                 input valid, input mem_read, input mem_write,
+                 input [8:0] addr, input [31:0] store, input [31:0] result,
+                 output [31:0] val);
+  wire [31:0] load;
+  memory dmem(.clk(clk), .jen(jen), .jin(jin), .jout(jout),
+              .we(valid && mem_write && !jen), .addr(addr), .din(store), .dout(load));
+  assign val = mem_read ? load : result;
+endmodule
+
+// ================= WB =================
+module mem_wb(input clk, input rst, input run,
+              input valid_in, input reg_write_in, input [4:0] dst_in, input [31:0] val_in,
+              output reg valid, output reg reg_write, output reg [4:0] dst, output reg [31:0] val,
+              output reg done, output write);
+  assign write = valid && reg_write && run;   // write the register file / forward
+  always @(posedge clk)
+    if (rst) begin valid <= 0; done <= 0; end
+    else if (run) begin
+      valid <= valid_in; reg_write <= reg_write_in; dst <= dst_in; val <= val_in;
+      done <= valid;   // the instruction in WB writes the register file on this edge
+    end
+endmodule
+
 module main(input clk, input rst, input Jen, input [31:0] Jin, output [31:0] Jout,
             output InstDone,
             output [31:0] R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15,
             output [31:0] R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28,
             output [31:0] R29, R30, R31);
-  // ================= IF =================
-  reg [8:0] pc;
-  wire [31:0] if_ir, chain;
+  wire run = !Jen;
+  wire hold_front, load_use, div_wait;
+
+  // ---- IF ----
+  wire [8:0] pc, target;
+  wire taken;
+  wire [31:0] ir_f, chain;
+  pc_unit pcu(.clk(clk), .rst(rst), .run(run), .hold(hold_front),
+              .taken(taken), .target(target), .pc(pc));
   memory imem(.clk(clk), .jen(Jen), .jin(Jin), .jout(chain),
-              .we(1'b0), .addr(pc), .din(32'd0), .dout(if_ir));
+              .we(1'b0), .addr(pc), .din(32'd0), .dout(ir_f));
+  wire id_valid;
+  wire [31:0] id_ir;
+  wire [8:0] id_pc;
+  if_id ifid(.clk(clk), .rst(rst), .run(run), .hold(hold_front), .ir_in(ir_f), .pc_in(pc),
+             .valid(id_valid), .ir(id_ir), .pc(id_pc));
 
-  // IF/ID
-  reg [31:0] id_ir;
-  reg [8:0] id_pc;
-  reg id_valid;
-
-  // ================= ID =================
+  // ---- ID: the register file reads the instruction's rs/rt; decode does the rest ----
+  wire [4:0] id_rs, id_rt, id_dst, id_sh;
+  wire [31:0] rf_a, rf_b, id_a, id_b, id_imm;
+  wire [8:0] id_pc1;
   wire [3:0] id_alu_op;
-  wire id_alu_imm, id_alu_shamt, id_reg_write, id_dst_rt, id_link, id_mem_read, id_mem_write;
-  wire id_jump, id_jump_reg, id_branch_ne, id_div, id_from_hi, id_from_lo;
-  control ctl(.op(id_ir[31:26]), .fn(id_ir[5:0]), .alu_op(id_alu_op), .alu_imm(id_alu_imm),
-              .alu_shamt(id_alu_shamt), .reg_write(id_reg_write), .dst_rt(id_dst_rt),
-              .link(id_link), .mem_read(id_mem_read), .mem_write(id_mem_write),
-              .jump(id_jump), .jump_reg(id_jump_reg), .branch_ne(id_branch_ne),
-              .div(id_div), .from_hi(id_from_hi), .from_lo(id_from_lo));
-  wire [4:0] id_rs = id_ir[25:21], id_rt = id_ir[20:16];
-  wire [4:0] id_dst = id_link ? 5'd31 : id_dst_rt ? id_rt : id_ir[15:11];
-  wire [31:0] id_imm = {{16{id_ir[15]}}, id_ir[15:0]};
-
-  // later stages (declared here for forwarding)
-  reg ex_valid, ex_reg_write, ex_mem_read, ex_mem_write, ex_div, ex_link, ex_from_hi, ex_from_lo;
-  reg ex_alu_imm, ex_alu_shamt;
-  reg [3:0] ex_alu_op;
-  reg [4:0] ex_dst, ex_sh;
-  reg [8:0] ex_pc1;
-  reg [31:0] ex_a, ex_b, ex_imm;
-  reg mem_valid, mem_reg_write, mem_mem_read, mem_mem_write;
-  reg [4:0] mem_dst;
-  reg [8:0] mem_addr;
-  reg [31:0] mem_result, mem_store;
-  reg wb_valid, wb_reg_write;
-  reg [4:0] wb_dst;
-  reg [31:0] wb_val;
-  wire [31:0] ex_result, mem_val, rf_a, rf_b, rs_val, rt_val;
-
-  wire wb_w = wb_valid && wb_reg_write;
-  regfile rf(.clk(clk), .rst(rst), .ra(id_rs), .rb(id_rt), .a(rf_a), .b(rf_b),
-             .we(wb_w && !Jen), .wa(wb_dst), .wd(wb_val),
+  wire id_alu_imm, id_alu_shamt, id_reg_write, id_mem_read, id_mem_write;
+  wire id_link, id_div, id_from_hi, id_from_lo;
+  wire ex_fwd, mem_fwd, wb_write, mem_valid, mem_reg_write, wb_valid, wb_reg_write;
+  wire [4:0] ex_dst, mem_dst, wb_dst;
+  wire [31:0] ex_result, mem_val, wb_val;
+  regfile rf(.clk(clk), .rst(rst), .ra(id_ir[25:21]), .rb(id_ir[20:16]), .a(rf_a), .b(rf_b),
+             .we(wb_write), .wa(wb_dst), .wd(wb_val),
              .r1(R1), .r2(R2), .r3(R3), .r4(R4), .r5(R5), .r6(R6), .r7(R7), .r8(R8),
              .r9(R9), .r10(R10), .r11(R11), .r12(R12), .r13(R13), .r14(R14), .r15(R15),
              .r16(R16), .r17(R17), .r18(R18), .r19(R19), .r20(R20), .r21(R21), .r22(R22),
              .r23(R23), .r24(R24), .r25(R25), .r26(R26), .r27(R27), .r28(R28), .r29(R29),
              .r30(R30), .r31(R31));
+  decode dec(.valid(id_valid), .ir(id_ir), .pc(id_pc), .rf_a(rf_a), .rf_b(rf_b),
+             .ex_w(ex_fwd), .ex_dst(ex_dst), .ex_val(ex_result),
+             .mem_w(mem_fwd), .mem_dst(mem_dst), .mem_val(mem_val),
+             .wb_w(wb_write), .wb_dst(wb_dst), .wb_val(wb_val),
+             .rs(id_rs), .rt(id_rt), .a(id_a), .b(id_b), .imm(id_imm), .dst(id_dst),
+             .sh(id_sh), .pc1(id_pc1), .alu_op(id_alu_op), .alu_imm(id_alu_imm),
+             .alu_shamt(id_alu_shamt), .reg_write(id_reg_write), .mem_read(id_mem_read),
+             .mem_write(id_mem_write), .link(id_link), .div(id_div), .from_hi(id_from_hi),
+             .from_lo(id_from_lo), .taken(taken), .target(target));
+  wire ex_valid, ex_mem_read;
+  hazard hz(.id_valid(id_valid), .rs(id_rs), .rt(id_rt), .ex_valid(ex_valid),
+            .ex_mem_read(ex_mem_read), .ex_dst(ex_dst), .div_wait(div_wait),
+            .load_use(load_use), .hold_front(hold_front));
 
-  // A load's value is only ready in MEM, so EX forwards only non-loads.
-  wire ex_w = ex_valid && ex_reg_write && !ex_mem_read;
-  wire mem_w = mem_valid && mem_reg_write;
-  forward fa(.r(id_rs), .from_rf(rf_a), .ex_w(ex_w), .ex_dst(ex_dst), .ex_val(ex_result),
-             .mem_w(mem_w), .mem_dst(mem_dst), .mem_val(mem_val),
-             .wb_w(wb_w), .wb_dst(wb_dst), .wb_val(wb_val), .v(rs_val));
-  forward fb(.r(id_rt), .from_rf(rf_b), .ex_w(ex_w), .ex_dst(ex_dst), .ex_val(ex_result),
-             .mem_w(mem_w), .mem_dst(mem_dst), .mem_val(mem_val),
-             .wb_w(wb_w), .wb_dst(wb_dst), .wb_val(wb_val), .v(rt_val));
+  // ---- ID/EX ----
+  wire [3:0] ex_alu_op;
+  wire ex_alu_imm, ex_alu_shamt, ex_reg_write, ex_mem_write, ex_link, ex_div, ex_from_hi, ex_from_lo;
+  wire [4:0] ex_sh;
+  wire [8:0] ex_pc1;
+  wire [31:0] ex_a, ex_b, ex_imm;
+  id_ex idex(.clk(clk), .rst(rst), .run(run), .hold(div_wait), .bubble(load_use),
+             .valid_in(id_valid), .alu_op_in(id_alu_op), .alu_imm_in(id_alu_imm),
+             .alu_shamt_in(id_alu_shamt), .reg_write_in(id_reg_write), .mem_read_in(id_mem_read),
+             .mem_write_in(id_mem_write), .link_in(id_link), .div_in(id_div),
+             .from_hi_in(id_from_hi), .from_lo_in(id_from_lo), .dst_in(id_dst), .sh_in(id_sh),
+             .pc1_in(id_pc1), .a_in(id_a), .b_in(id_b), .imm_in(id_imm),
+             .valid(ex_valid), .alu_op(ex_alu_op), .alu_imm(ex_alu_imm), .alu_shamt(ex_alu_shamt),
+             .reg_write(ex_reg_write), .mem_read(ex_mem_read), .mem_write(ex_mem_write),
+             .link(ex_link), .div(ex_div), .from_hi(ex_from_hi), .from_lo(ex_from_lo),
+             .dst(ex_dst), .sh(ex_sh), .pc1(ex_pc1), .a(ex_a), .b(ex_b), .imm(ex_imm));
 
-  // Branch / jump decision (the instruction after it, the delay slot, still runs).
-  wire [8:0] id_pc1 = id_pc + 9'd1;
-  wire taken = id_valid && (id_jump || id_jump_reg || (id_branch_ne && rs_val != rt_val));
-  wire [8:0] target = id_jump_reg ? rs_val[8:0] : id_jump ? id_ir[8:0] : id_pc1 + id_imm[8:0];
+  // ---- EX ----
+  wire [8:0] ex_addr;
+  execute exu(.clk(clk), .rst(rst), .run(run), .valid(ex_valid), .alu_op(ex_alu_op),
+              .alu_imm(ex_alu_imm), .alu_shamt(ex_alu_shamt), .reg_write(ex_reg_write),
+              .mem_read(ex_mem_read), .link(ex_link), .div(ex_div), .from_hi(ex_from_hi),
+              .from_lo(ex_from_lo), .sh(ex_sh), .pc1(ex_pc1), .a(ex_a), .b(ex_b), .imm(ex_imm),
+              .result(ex_result), .addr(ex_addr), .fwd_w(ex_fwd), .div_wait(div_wait));
 
-  // ================= EX =================
-  wire [31:0] alu_y, hi, lo;
-  wire div_done;
-  reg div_busy;
-  alu alu(.op(ex_alu_op), .a(ex_alu_shamt ? ex_b : ex_a),
-          .b(ex_alu_shamt ? {27'd0, ex_sh} : ex_alu_imm ? ex_imm : ex_b), .y(alu_y));
-  divider divu(.clk(clk), .start(ex_valid && ex_div && !div_busy && !Jen),
-               .dividend(ex_a), .divisor(ex_b), .done(div_done), .quotient(lo), .remainder(hi));
-  assign ex_result = ex_link ? {23'd0, ex_pc1} : ex_from_hi ? hi : ex_from_lo ? lo : alu_y;
-  wire [8:0] ex_addr = (ex_a + ex_imm) >> 2;
+  // ---- EX/MEM ----
+  wire mem_mem_read, mem_mem_write;
+  wire [8:0] mem_addr;
+  wire [31:0] mem_result, mem_store;
+  ex_mem exmem(.clk(clk), .rst(rst), .run(run), .bubble(div_wait),
+               .valid_in(ex_valid), .reg_write_in(ex_reg_write), .mem_read_in(ex_mem_read),
+               .mem_write_in(ex_mem_write), .dst_in(ex_dst), .addr_in(ex_addr),
+               .result_in(ex_result), .store_in(ex_b),
+               .valid(mem_valid), .reg_write(mem_reg_write), .mem_read(mem_mem_read),
+               .mem_write(mem_mem_write), .dst(mem_dst), .addr(mem_addr),
+               .result(mem_result), .store(mem_store), .fwd_w(mem_fwd));
 
-  // ================= MEM =================
-  wire [31:0] load;
-  memory dmem(.clk(clk), .jen(Jen), .jin(chain), .jout(Jout),
-              .we(mem_valid && mem_mem_write && !Jen), .addr(mem_addr), .din(mem_store), .dout(load));
-  assign mem_val = mem_mem_read ? load : mem_result;
+  // ---- MEM ----
+  mem_stage mem(.clk(clk), .jen(Jen), .jin(chain), .jout(Jout), .valid(mem_valid),
+                .mem_read(mem_mem_read), .mem_write(mem_mem_write), .addr(mem_addr),
+                .store(mem_store), .result(mem_result), .val(mem_val));
 
-  // ================= hazards =================
-  wire load_use = id_valid && ex_valid && ex_mem_read && ex_dst != 0
-                  && (ex_dst == id_rs || ex_dst == id_rt);
-  wire div_wait = ex_valid && ex_div && !div_done;
-  wire hold_front = load_use || div_wait;   // keep PC and IF/ID
-
-  // ================= pipeline registers =================
-  reg done;
-  always @(posedge clk)
-    if (rst) begin
-      pc <= 0; id_valid <= 0; id_ir <= 0; ex_valid <= 0; mem_valid <= 0; wb_valid <= 0;
-      div_busy <= 0; done <= 0;
-    end else if (!Jen) begin
-      // IF -> ID
-      if (!hold_front) begin
-        pc <= taken ? target : pc + 9'd1;
-        id_ir <= if_ir; id_pc <= pc; id_valid <= 1;
-      end
-      // ID -> EX (a bubble on a load-use stall; held while dividing)
-      if (!div_wait) begin
-        ex_valid <= id_valid && !load_use;
-        ex_reg_write <= id_reg_write; ex_mem_read <= id_mem_read; ex_mem_write <= id_mem_write;
-        ex_div <= id_div; ex_link <= id_link; ex_from_hi <= id_from_hi; ex_from_lo <= id_from_lo;
-        ex_alu_op <= id_alu_op; ex_alu_imm <= id_alu_imm; ex_alu_shamt <= id_alu_shamt;
-        ex_dst <= id_dst; ex_sh <= id_ir[10:6]; ex_pc1 <= id_pc1;
-        ex_a <= rs_val; ex_b <= rt_val; ex_imm <= id_imm;
-      end
-      // divider busy flag
-      if (ex_valid && ex_div && !div_busy) div_busy <= 1;
-      else if (div_done) div_busy <= 0;
-      // EX -> MEM (a bubble while dividing)
-      mem_valid <= ex_valid && !div_wait;
-      mem_reg_write <= ex_reg_write; mem_mem_read <= ex_mem_read; mem_mem_write <= ex_mem_write;
-      mem_dst <= ex_dst; mem_addr <= ex_addr; mem_result <= ex_result; mem_store <= ex_b;
-      // MEM -> WB
-      wb_valid <= mem_valid; wb_reg_write <= mem_reg_write; wb_dst <= mem_dst; wb_val <= mem_val;
-      // an instruction leaves WB (and writes the register file) on this edge
-      done <= wb_valid;
-    end
-
-  assign InstDone = done;
+  // ---- MEM/WB ----
+  mem_wb memwb(.clk(clk), .rst(rst), .run(run), .valid_in(mem_valid),
+               .reg_write_in(mem_reg_write), .dst_in(mem_dst), .val_in(mem_val),
+               .valid(wb_valid), .reg_write(wb_reg_write), .dst(wb_dst), .val(wb_val),
+               .done(InstDone), .write(wb_write));
 endmodule
