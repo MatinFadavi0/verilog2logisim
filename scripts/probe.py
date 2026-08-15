@@ -25,6 +25,21 @@ import v2l  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
+class Writer:
+    """Minimal .circ writer: components only, one circuit called main."""
+
+    def __init__(self):
+        self.items = []
+
+    def comp(self, lib, name, loc, **attrs):
+        a = "".join(f'<a name="{k}" val="{v}"/>' for k, v in attrs.items())
+        self.items.append(f'<comp lib="{lib}" loc="({loc[0]},{loc[1]})" name="{name}">{a}</comp>')
+
+    def render(self):
+        return (v2l.PROJECT_HEADER.format(name="main") + v2l.CIRCUIT_HEADER.format(name="main")
+                + "\n".join(self.items) + "\n  </circuit>\n</project>\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("lib")
@@ -38,7 +53,7 @@ def main():
     attrs = dict(a.split("=", 1) for a in args.attrs)
 
     cx, cy = 400, 400
-    w = v2l.CircWriter()
+    w = Writer()
     w.comp(args.lib, args.name, (cx, cy), **attrs)
     if args.points:
         points = [tuple(map(int, p.split(","))) for p in args.points.split()]
@@ -63,7 +78,7 @@ def main():
         os.makedirs(tmp, exist_ok=True)
         circ = os.path.join(tmp, "probe.circ")
         with open(circ, "w") as f:
-            f.write(w.render("main"))
+            f.write(w.render())
         res = subprocess.run([os.path.join(ROOT, "scripts", "export.sh"), circ, tmp],
                              capture_output=True, text=True)
         if res.returncode:
