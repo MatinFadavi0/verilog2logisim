@@ -515,6 +515,10 @@ class Builder:
                 return sum(1 << i for i, b in enumerate(bits) if b == "1")
             return None
 
+        # Initial contents (ROMs, or arrays with an initial block): words that
+        # are never written are those constants.
+        init = binstr(p.get("INIT", ""))
+        init = init[::-1] if init and set(init) <= {"0", "1", "x"} else ""
         words = [self.fresh(width) for _ in range(size)]
         writes = [[] for _ in range(size)]   # per word: (enable bit, data bits), lowest priority first
         clk = None
@@ -548,7 +552,8 @@ class Builder:
         for i in range(size):
             ws = writes[i]
             if not ws:
-                self.connect(words[i], ["0"] * width)
+                bits = init[i * width:(i + 1) * width] if len(init) >= (i + 1) * width else ""
+                self.connect(words[i], [b if b == "1" else "0" for b in bits] or ["0"] * width)
                 continue
             d, e = ws[0][1], ws[0][0]
             for en, data in ws[1:]:
