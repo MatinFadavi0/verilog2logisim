@@ -51,16 +51,43 @@ v2l maps each operator to one Logisim component:
 | `a * b` | Multiplier |
 | `==`, `!=`, `<`, `>=`, `|x` (any bit set) | Comparator |
 | `&`, `|`, `^`, `~` on buses | one gate of the bus width |
-| `c ? a : b`, `if/else` | Multiplexer |
+| `c ? a : b`, `if/else` | 2-input Multiplexer |
+| `case (sel)` over constants | one Multiplexer with `sel` on its select (see 4) |
 | `x << n`, `x >> n` | a stack of multiplexers |
 | `{{16{x[15]}}, x}` | Bit Extender |
-| `m[addr]` on an array | Decoder + Registers + Multiplexer (see 5) |
+| `m[addr]` on an array | Decoder + Registers + Multiplexer (see 6) |
 
 So if the question says "carry-save adder" or "16 cycles", write those explicitly: a
 `csa` module, a counter, and shift registers. A bare `a * b` becomes one Multiplier block,
 and `/` or `%` becomes a huge pile of gates. Write a sequential divider instead.
 
-## 4. Prefer word-level code over bit-level code
+## 4. Choosing between results: one `case`, one multiplexer
+
+A `case` on one signal becomes **one** Logisim Multiplexer with that signal on its select
+input, one data input per value. So for an ALU or anything that "does one of N things",
+compute every result with its own unit, then pick one:
+
+```verilog
+wire [63:0] sll, srl, sra, rotr;
+shifter shift(.a(a), .sh(b[4:0]), .sll(sll), .srl(srl), .sra(sra), .rotr(rotr));
+clz clz_unit(.x(a), .n(zeros));
+...
+always @*
+  case (aluop)                 // -> one 16-input Multiplexer selected by aluop
+    0: r = a + b;
+    1: r = a - b;
+    9: r = sll;
+    ...
+    default: r = 0;
+  endcase
+```
+
+Avoid chains like `op == 9 ? x : op == 10 ? y : ...` and avoid choosing a unit's *mode* with
+extra logic; give each operation its own output and let the `case` choose. Put
+bookkeeping (start pulses, done flags) in its own `control` module so the top sheet shows
+only the data path.
+
+## 5. Prefer word-level code over bit-level code
 
 ```verilog
 // Good: one 32-bit XOR gate and one adder.
@@ -73,9 +100,9 @@ for (i = 0; i < 32; i = i + 1) ...
 
 - Avoid `for` loops over single bits, and `casez` tables that pick bits one by one.
 - A `for` loop over the **words** of an array is fine (reset loops, shift registers).
-- `case` statements become multiplexers; keep them over small selectors.
+- Keep `case` selectors small (up to 6 bits = 64 inputs).
 
-## 5. Use arrays for register files and memories
+## 6. Use arrays for register files and memories
 
 ```verilog
 reg [31:0] R [1:31];
@@ -88,7 +115,7 @@ This becomes what you'd draw by hand: one Register per word, a **Decoder** on th
 address driving the registers' enables, and one wide **Multiplexer** per read port. Each
 word is labelled (`R_5`) and its value travels through a tunnel named `R[5]`.
 
-## 6. Ports and pins
+## 7. Ports and pins
 
 - Port names and widths become the Logisim pins. Match the testbench exactly. Questions
   and testbenches sometimes disagree (e.g. `res_low` vs `res_lo`).
@@ -96,7 +123,7 @@ word is labelled (`R_5`) and its value travels through a tunnel named `R[5]`.
 - Inside a module, ports keep the order you declare them, top to bottom on its box, so
   declare them in a sensible order (inputs first, related signals together).
 
-## 7. Timing that survives the conversion
+## 8. Timing that survives the conversion
 
 In the exported circuit, Logisim's flip-flops update a moment *after* the clock edge, and
 its registers start out undefined until written.
@@ -107,7 +134,7 @@ its registers start out undefined until written.
   the result has to be ready one edge earlier than a naive step list suggests.
 - Give every register a defined value through reset or `load` before it's needed.
 
-## 8. Don'ts
+## 9. Don'ts
 
 No `initial` blocks, delays (`#5`), `$display`, latches (`always @*` that doesn't assign
 on every path), tri-states (`1'bz`), `inout` ports, or per-bit write enables on arrays.
@@ -122,4 +149,4 @@ python3 scripts/render.py design.circ           # PNG preview of the schematic
 
 `judge.sh` prints the result for your Verilog first (`reference`), then for the generated
 schematic (`converted`). If the first fails, the Verilog is wrong; if only the second fails,
-see section 7.
+see section 8.
