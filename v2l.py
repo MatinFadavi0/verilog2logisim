@@ -50,7 +50,6 @@ opt -nosdff
 memory -nomap
 opt -nosdff
 wreduce
-pmuxtree
 techmap t:$shiftx t:$shift t:$bmux t:$demux t:$lut t:$sop t:$div t:$mod t:$divfloor t:$modfloor t:$pow
 simplemap t:$reduce_xor t:$reduce_xnor t:$_SDFF*
 opt -nosdff
@@ -254,6 +253,8 @@ class Builder:
                 self.gate(t[1:].upper(), a, self.ext(g("B"), w, b_signed), g("Y"))
         elif t == "$mux":
             self.mux(g("S"), g("A"), g("B"), g("Y"))
+        elif t == "$pmux":
+            self.case_mux(name, c)
         elif t == "$add" and name in getattr(self, "carry_in", {}):
             first, bit_c = self.carry_in[name]
             self.arith("$add", first["connections"]["A"], first["connections"]["B"], g("Y"),
@@ -296,6 +297,14 @@ class Builder:
         if t == "$mul" and w > MAX_W:
             raise ConversionError(f"multiplier wider than {MAX_W} bits is not supported")
         carry = [cin] if cin is not None else None
+        if t == "$add":
+            # Zero-extended operands ({32'd0, a} + {32'd0, b}): add at the real
+            # width; the carry-out gives the next bit and the rest is zero.
+            n = max(len(a) - next((i for i, x in enumerate(reversed(a)) if x != "0"), len(a)),
+                    len(b) - next((i for i, x in enumerate(reversed(b)) if x != "0"), len(b)), 1)
+            if n + 1 < w:
+                self.connect(y[n + 1:], ["0"] * (w - n - 1))
+                y, a, b, w = y[:n + 1], a[:n + 1], b[:n + 1], n + 1
         if t == "$add" and 2 <= w <= MAX_W + 1 and a[-1] == "0" and b[-1] == "0":
             # {cout, s} = a + b (+ cin): one adder of the operands' width,
             # with the top bit taken from its carry-out pin.
@@ -322,6 +331,114 @@ class Builder:
                 carry = self.fresh(1)
                 c.pin("COUT", ARITH_PINS["COUT"], carry, out=True)
             self.add(c)
+
+    # --- case statements -----------------------------------------------------
+    def plan_cases(self, cells):
+        """A case statement on one signal (yosys: a $pmux whose selects are all
+        `x == constant`, or ORs of those) becomes ONE Multiplexer with x on its
+        select input. Returns the names of the comparator cells that only fed
+        such selects; they are not drawn."""
+        users, driver = {}, {}
+        for name, c in cells.items():
+            for port, bits in c["connections"].items():
+                d = c.get("port_directions", {}).get(port)
+                for b in bits:
+                    if not isinstance(b, int):
+                        continue
+                    if d == "output":
+                        driver[b] = name
+                    else:
+                        users.setdefault(b, set()).add(name)
+        for p in self.module["ports"].values():
+            if p["direction"] == "output":
+                for b in p["bits"]:
+                    users.setdefault(b, set()).add(None)
+
+        def const(bits):
+            return all(b in ("0", "1") for b in bits)
+
+        def value(bits):
+            return sum(1 << i for i, b in enumerate(bits) if b == "1")
+
+        def select(bit, seen):
+            """(x bits, set of values) for which `bit` is 1, or None."""
+            name = driver.get(bit)
+            if name is None:
+                return None
+            c = cells[name]
+            t, conn = c["type"], c["connections"]
+            seen.add(name)
+            if t in ("$eq", "$logic_not"):
+                a = conn["A"]
+                b = conn.get("B", ["0"])
+                if const(a) and not const(b):
+                    a, b = b, a
+                if not const(b) or const(a) or any(not isinstance(x, int) for x in a):
+                    return None
+                return tuple(a), {value(b)}
+            if t in ("$reduce_or", "$reduce_bool", "$logic_or", "$or") and len(conn["Y"]) == 1:
+                ins = conn["A"] + conn.get("B", [])
+                x, vals = None, set()
+                for i in ins:
+                    if i == "0":
+                        continue
+                    r = select(i, seen)
+                    if r is None or (x is not None and r[0] != x):
+                        return None
+                    x = r[0]
+                    vals |= r[1]
+                return (x, vals) if x is not None else None
+            return None
+
+        self.case_plan = {}
+        candidates = set()
+        for name, c in cells.items():
+            if c["type"] != "$pmux":
+                continue
+            seen, x, arms = set(), None, []
+            for sbit in c["connections"]["S"]:
+                r = select(sbit, seen)
+                if r is None or (x is not None and r[0] != x):
+                    break
+                x = r[0]
+                arms.append(r[1])
+            else:
+                if x is not None and len(x) <= 6:
+                    self.case_plan[name] = (list(x), arms)
+                    candidates |= seen
+        # Drop a comparator only if everything that uses its output is gone too.
+        skip, changed = set(), True
+        gone = set(self.case_plan)
+        while changed:
+            changed = False
+            for name in candidates - skip:
+                outs = [b for p, bits in cells[name]["connections"].items()
+                        if cells[name].get("port_directions", {}).get(p) == "output" for b in bits]
+                if all(users.get(b, set()) <= (gone | skip) for b in outs):
+                    skip.add(name)
+                    changed = True
+        return skip
+
+    def case_mux(self, name, c):
+        conn, w = c["connections"], len(c["connections"]["Y"])
+        a, b, sel, y = conn["A"], conn["B"], conn["S"], conn["Y"]
+        arms = [b[i * w:(i + 1) * w] for i in range(len(sel))]
+        plan = getattr(self, "case_plan", {}).get(name)
+        if plan is None:  # not a simple case: a chain of 2-input muxes
+            out = a
+            for s_bit, data in zip(sel, arms):
+                out = self.mux([s_bit], out, data)
+            self.connect(y, out)
+            return
+        x, values = plan
+        inputs = [a] * (1 << len(x))
+        claimed = set()
+        for vals, data in zip(values, arms):
+            for v in vals:
+                if v < len(inputs) and v not in claimed:
+                    inputs[v] = data
+                    claimed.add(v)
+        self.mux_n(x, inputs, y)
 
     def fuse_carry_in(self, cells):
         """Find x = a + b; y = x + c (c one bit) where x is used nowhere else,
@@ -773,7 +890,7 @@ def convert(netlist, top):
     subs, circuits, comps = {}, [], {}
     for m in order:  # children first, so their port order is known
         b = Builder(mods[m], subs)
-        skip = b.fuse_carry_in(mods[m]["cells"])
+        skip = b.fuse_carry_in(mods[m]["cells"]) | b.plan_cases(mods[m]["cells"])
         for name, c in mods[m]["cells"].items():
             if name not in skip:
                 b.cell(name, c)
