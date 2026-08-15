@@ -50,10 +50,24 @@ def draw_comp(name, x, y, a, out, bbox):
             out.append(rect(x - dx + 5, y - 25, x, y + 25))
             out.append(text(x - dx / 2 + 2, y + 4, GATE_SYM.get(name, "?"), 12))
             bbox(x - dx, y - 25, x, y + 25)
+    elif name == "Multiplexer" and int(a.get("select", 1)) > 1:
+        h = 5 * (1 << int(a["select"])) + 10
+        out.append(f'<polygon points="{x-40},{y-h} {x},{y-h+20} {x},{y+h-20} {x-40},{y+h}" fill="#fff" stroke="#000"/>')
+        out.append(text(x - 20, y + 4, "MUX", 9))
+        bbox(x - 40, y - h, x, y + h)
     elif name == "Multiplexer":
         out.append(f'<polygon points="{x-30},{y-20} {x},{y-10} {x},{y+10} {x-30},{y+20}" fill="#fff" stroke="#000"/>')
         out.append(text(x - 15, y + 4, "MUX", 8))
         bbox(x - 30, y - 20, x, y + 20)
+    elif name == "Decoder":
+        n = 1 << int(a.get("select", 1))
+        out.append(rect(x, y - 10 * n - 10, x + 20, y + 5, "#fff"))
+        out.append(f'<text x="{x+13}" y="{y - 5*n}" font-size="9" font-family="monospace" transform="rotate(-90 {x+13} {y - 5*n})" text-anchor="middle">DEC</text>')
+        bbox(x, y - 10 * n - 10, x + 20, y + 5)
+    elif name == "Bit Extender":
+        out.append(rect(x - 40, y - 20, x, y + 20))
+        out.append(text(x - 20, y + 4, "ext", 10))
+        bbox(x - 40, y - 20, x, y + 20)
     elif name in ARITH_SYM:
         out.append(rect(x - 40, y - 20, x, y + 20))
         out.append(text(x - 20, y + 5, ARITH_SYM[name], 13))
