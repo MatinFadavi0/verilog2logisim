@@ -47,7 +47,7 @@ proc
 opt_expr
 opt_clean
 opt -nosdff
-memory
+memory -nomap
 opt -nosdff
 wreduce
 pmuxtree
@@ -143,6 +143,7 @@ class Builder:
     def __init__(self, module, subs=None):
         self.module = module
         self.subs = subs or {}     # yosys module name -> SubInfo
+        self.names = {}            # names for nets made here: bit -> (name, index, width)
         self.comps = []
         self.alias = {}
         nets = [b for n in module["netnames"].values() for b in n["bits"] if isinstance(b, int)]
@@ -272,6 +273,8 @@ class Builder:
             self.connect(y[1:], ["0"] * (len(y) - 1))
         elif t in ("$shl", "$sshl", "$shr", "$sshr"):
             self.shift(t, g("A"), g("B"), g("Y"), a_signed)
+        elif t in ("$mem_v2", "$mem"):
+            self.memory(name, c)
         elif t in ("$dff", "$dffe", "$adff", "$adffe"):
             self.register(c)
         elif t.startswith("$_DFF_"):
@@ -357,6 +360,13 @@ class Builder:
         Each multi-bit bus inside `a` is tested with one Comparator (== 0 or
         == all ones); separate signals are combined with real gates, which
         also keeps Verilog's x behaviour (1 | x = 1) for control logic."""
+        # Constants decide or drop out: x | 0 = x, x | 1 = 1 (and dually).
+        absorb, neutral = ("1", "0") if op == "OR" else ("0", "1")
+        if absorb in a:
+            return absorb
+        a = [b for b in a if b != neutral]
+        if not a:
+            return neutral
         terms = []
         for g in self.groups(a):
             if len(g) == 1:
@@ -399,6 +409,133 @@ class Builder:
             self.mux([self.nonzero(b[k:])], res, [fill] * len(y), y)
         else:
             self.connect(y, res)
+
+    # --- memories (reg [..] m [..]) ------------------------------------------
+    def mux_n(self, sel, inputs, y=None):
+        """Multiplexer choosing inputs[sel]; one Logisim Multiplexer for up to
+        5 select bits (32 inputs), a two-level tree beyond that."""
+        s = len(sel)
+        if s == 1:
+            return self.mux(sel, inputs[0], inputs[1], y)
+        if s > 5:
+            low = [self.mux_n(sel[:5], inputs[i:i + 32]) for i in range(0, len(inputs), 32)]
+            return self.mux_n(sel[5:], low, y)
+        n = 1 << s
+        w = len(inputs[0])
+        y = y if y is not None else self.fresh(w)
+        c = Comp(2, "Multiplexer", "muxn", {"facing": "east", "select": s, "width": w, "enable": "false"})
+        for i, bits in enumerate(inputs):
+            c.pin(f"I{i}", (-40, -5 * n + 10 * i), bits)
+        c.pin("S", (-20, 5 * n), sel)
+        c.sides = {"S": ("B", 5 * n + 10)}
+        c.pin("Y", (0, 0), y, out=True)
+        c.extent = (-40, 0, -5 * n - 10, 5 * n + 10)
+        self.add(c)
+        return y
+
+    def decoder(self, sel):
+        """One-hot outputs for every value of `sel` (Logisim Decoder, <= 5 bits;
+        two decoders and AND gates beyond that)."""
+        s = len(sel)
+        if s > 5:
+            lo, hi = self.decoder(sel[:5]), self.decoder(sel[5:])
+            return [self.gate("AND", [l], [h])[0] for h in hi for l in lo]
+        n = 1 << s
+        outs = self.fresh(n)
+        c = Comp(2, "Decoder", "dec", {"facing": "east", "select": s, "enable": "false"})
+        c.pin("S", (0, 0), sel)
+        for i in range(n):
+            c.pin(f"O{i}", (20, -10 * (n - i)), [outs[i]], out=True)
+        c.extent = (0, 20, -10 * n - 10, 0)
+        self.add(c)
+        return outs
+
+    def memory(self, name, c):
+        """reg [W-1:0] m [..]: one Register per word, a Decoder on each write
+        address driving the registers' enables, and a Multiplexer per read."""
+        p, conn = c["parameters"], c["connections"]
+        width, size, offset = pval(p, "WIDTH"), pval(p, "SIZE"), pval(p, "OFFSET")
+        abits, nrd, nwr = pval(p, "ABITS"), pval(p, "RD_PORTS"), pval(p, "WR_PORTS")
+        k = max(1, (offset + size - 1).bit_length())
+        memid = str(p.get("MEMID", "mem"))
+        memid = "".join(ch if ch.isalnum() else "_" for ch in str(memid).lstrip("\\$")).strip("_") or "mem"
+
+        def addr_value(bits):
+            if all(b in ("0", "1") for b in bits):
+                return sum(1 << i for i, b in enumerate(bits) if b == "1")
+            return None
+
+        words = [self.fresh(width) for _ in range(size)]
+        writes = [[] for _ in range(size)]   # per word: (enable bit, data bits), lowest priority first
+        clk = None
+        for j in range(nwr):
+            addr = conn["WR_ADDR"][j * abits:(j + 1) * abits]
+            data = conn["WR_DATA"][j * width:(j + 1) * width]
+            ens = conn["WR_EN"][j * width:(j + 1) * width]
+            if len(set(map(str, ens))) > 1:
+                raise ConversionError(f"memory {memid}: per-bit write enables are not supported")
+            en = ens[0]
+            if en == "0":
+                continue
+            wclk = conn["WR_CLK"][j]
+            if clk is not None and wclk != clk:
+                raise ConversionError(f"memory {memid}: write ports on different clocks")
+            clk = wclk
+            a = addr_value(addr)
+            if a is not None:
+                if offset <= a < offset + size:
+                    writes[a - offset].append((en, data))
+                continue
+            high = [b for b in addr[k:] if b != "0"]
+            if high:  # writes outside the memory must not alias
+                en = self.gate("AND", [en], self.gate("NOT", [self.nonzero(high)]))[0]
+            dec = self.decoder(addr[:k])
+            for i in range(size):
+                hit = dec[offset + i]
+                e = hit if en == "1" else self.gate("AND", [hit], [en])[0]
+                writes[i].append((e, data))
+        neg = not (pval(p, "WR_CLK_POLARITY", 1) & 1) if nwr else False
+        for i in range(size):
+            ws = writes[i]
+            if not ws:
+                self.connect(words[i], ["0"] * width)
+                continue
+            d, e = ws[0][1], ws[0][0]
+            for en, data in ws[1:]:
+                d = self.mux([en], d, data)
+                e = self.gate("OR", [e], [en])[0]
+            attrs = {"appearance": "logisim_evolution", "width": width,
+                     "label": f"{memid}_{offset + i}"}
+            if neg:
+                attrs["trigger"] = "falling"
+            r = Comp(4, "Register", "reg", attrs)
+            r.pin("D", REG_PINS["D"], d).pin("CLK", REG_PINS["CLK"], [clk])
+            r.pin("Q", REG_PINS["Q"], words[i], out=True)
+            for bit_i, bit in enumerate(words[i]):
+                self.names[bit] = (f"{memid}[{offset + i}]", bit_i, width)
+            if e != "1":
+                r.pin("EN", REG_PINS["EN"], [e])
+            self.add(r)
+        for j in range(nrd):
+            addr = conn["RD_ADDR"][j * abits:(j + 1) * abits]
+            data = conn["RD_DATA"][j * width:(j + 1) * width]
+            a = addr_value(addr)
+            if a is not None:
+                out = words[a - offset] if offset <= a < offset + size else ["0"] * width
+            else:
+                ins = [words[v - offset] if offset <= v < offset + size else ["0"] * width
+                       for v in range(1 << k)]
+                out = self.mux_n(addr[:k], ins)
+            if (binstr(p.get("RD_CLK_ENABLE", "0")).zfill(nrd)[::-1][j]) == "1":
+                r = Comp(4, "Register", "reg", {"appearance": "logisim_evolution", "width": width})
+                r.pin("D", REG_PINS["D"], out).pin("CLK", REG_PINS["CLK"], [conn["RD_CLK"][j]])
+                r.pin("Q", REG_PINS["Q"], data, out=True)
+                ren = conn.get("RD_EN", ["1"] * nrd)[j]
+                if ren != "1":
+                    r.pin("EN", REG_PINS["EN"], [ren])
+                self.add(r)
+            else:
+                self.connect(data, out)
 
     def subcircuit(self, inst, info, conn):
         # Logisim's default ("logisim_evolution", fixed size) box: the anchor
@@ -583,7 +720,7 @@ def convert(netlist, top):
         b = Builder(mods[m], subs)
         for name, c in mods[m]["cells"].items():
             b.cell(name, c)
-        sch = layout.Schematic(mods[m], b)
+        sch = layout.Schematic(mods[m], b, top=(m == top))
         circuits.append(sch.render(names[m], CIRCUIT_HEADER))
         subs[m] = SubInfo(names[m], sch.inputs, sch.outputs)
         comps[names[m]] = b.comps
